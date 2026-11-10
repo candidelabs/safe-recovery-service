@@ -1,0 +1,4 @@
+{{#headline.recoveryExecuted}}Not you? Cancel it before the recovery period ends{{#primary.recovery.executeAfter}} on {{.}}{{/primary.recovery.executeAfter}}.{{/headline.recoveryExecuted}}
+{{#headline.recoveryFinalized}}The owners of your account{{#primary.account}} {{short}}{{/primary.account}} have been replaced.{{/headline.recoveryFinalized}}
+{{#headline.recoveryCanceled}}The owners of your account{{#primary.account}} {{short}}{{/primary.account}} did not change.{{/headline.recoveryCanceled}}
+{{#headline.settingsChanged}}The guardians of your account{{#primary.account}} {{short}}{{/primary.account}} changed. Check that you made these changes.{{/headline.settingsChanged}}

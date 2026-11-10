@@ -1,0 +1,27 @@
+{{brand.name}} security alert
+{{#summaries}}
+
+{{#account}}{{short}}{{/account}}{{^account}}Your account{{/account}}{{#network}} on {{name}}{{/network}}:
+{{#recovery}}
+{{#executed}}
+Recovery STARTED.{{#hasNewOwners}} New owners: {{#newOwners}}{{short}} {{/newOwners}}{{/hasNewOwners}}
+{{#executeAfter}}It can be completed after {{.}}. {{/executeAfter}}Not you? Cancel it in your wallet now.
+{{/executed}}
+{{#finalized}}
+Recovery COMPLETED: the account owners were replaced.
+{{/finalized}}
+{{#canceled}}
+Recovery canceled. The owners did not change.
+{{/canceled}}
+{{/recovery}}
+{{#guardians}}
+{{#hasChanges}}
+Guardians changed:{{#hasAdded}} {{addedCount}} added{{/hasAdded}}{{#hasRemoved}}{{#hasAdded}},{{/hasAdded}} {{removedCount}} removed{{/hasRemoved}}{{#threshold}}, {{.}} approval(s) now needed{{/threshold}}. {{currentCount}} guardian(s) now.
+{{/hasChanges}}
+{{/guardians}}
+{{#legacy}}
+{{#lines}}
+{{.}}
+{{/lines}}
+{{/legacy}}
+{{/summaries}}

@@ -42,7 +42,7 @@ cp config.example.json config.json
 
 ### Overview
 
-This configuration file is used to set up and customize the service. It consists of four main sections: `options`, `signers`, `alerts`, and `networks`.
+This configuration file is used to set up and customize the service. It consists of four main sections: `options`, `signers`, `alerts`, and `networks`, plus the optional `messages` section that brands the emails and SMS the service sends.
 
 #### Options
 
@@ -54,6 +54,7 @@ This configuration file is used to set up and customize the service. It consists
 * `sentryDSN`: Optional field for [sentry](sentry.io) logging purposes. (optional)
 * `moduleFallbackDeprecation`: ISO 8601 date (e.g. `"2026-11-15"`) since which a request that names no recovery module is deprecated. Once set, such requests are answered with a `Deprecation` header ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745)). (optional)
 * `moduleFallbackSunset`: ISO 8601 date announced as the end of requests that name no recovery module. Once set, such requests are answered with a `Sunset` header ([RFC 8594](https://www.rfc-editor.org/rfc/rfc8594)). The header only announces the date: the service keeps serving such requests after it, until the operator removes `fallback: true` from the network's modules (see [Recovery modules in requests](#recovery-modules-in-requests)). Must be later than `moduleFallbackDeprecation`. (optional)
+* `supportEmail`: A support address shown in emails, unless `messages.brand.supportEmail` is set. (optional)
 * `authentication`: A secret every request must carry: `{"apiKey": "..."}` (in the path) or `{"bearerToken": "..."}` (in the `Authorization` header), never both. Omitted or `~`: no authentication. See [Authentication](#authentication). (optional)
 * `counterfactualAccounts`: What the service does with accounts that are not deployed yet (see [Counterfactual accounts](#counterfactual-accounts-erc-6492)). Omitted, `null` or `~`: `{"erc6492": true, "storeInitData": "never"}`, the behavior before this option existed. (optional)
 	+ `erc6492`: `true` or `false` (also `"true"` / `"false"` in any case). With `false`, every signature wrapped with ERC-6492 is refused, deployed account or not. Default `true`.
@@ -86,7 +87,7 @@ This configuration file is used to set up and customize the service. It consists
 		- `webhook`: With a webhook `endpoint` and an optional `authorizationHeader`.
 * For channels that are configured with webhook, webhooks will get called either with a POST request or a GET request
   - `POST webhook.endpoint` webhook service is responsible to deliver the message to the target specified, example requests payloads:
-  	- `{channel: "email", taget: target, subject: subject, ["html" or "text"]: message}`
+  	- `{channel: "email", target: target, subject: subject, html: message}`
     - `{channel: "sms", target: target, text: message}`
     - Response should be a status code between 200-299, which should indicate that the message was sent successfully.
   - `GET webhook.endpoint` used to check the health and availability of the webhook service, the request will contain a query parameter `channel=email or sms`, response can be any status code between 200-299
@@ -137,6 +138,7 @@ This configuration file is used to set up and customize the service. It consists
 	  | the network | has no `guardian`: nothing registers without one, so no init data is stored |
 
 	  And warns at boot (the service starts): `account deployment signer is also the guardian` (allowed, but a dedicated signer keeps the guardian's key and its transaction queue apart), `account deployment sponsorship has no rate limit`, and `account deployment sponsorship enabled but no init data is stored` (`options.counterfactualAccounts.storeInitData` is `"never"`: init data stored under an earlier setting can still be deployed). Each enabled network logs `account deployment sponsorship configured` once, with `signerId`, `factoryCount`, `requireGuardian`, `maxGas` and `rateLimit`.
+	+ `blockExplorerUrl`: Optional, the base URL of a block explorer for this network (e.g. `"https://sepolia.etherscan.io"`). Emails then link addresses (`<url>/address/<address>`) and transactions (`<url>/tx/<hash>`) to it.
 
 ##### Supported recovery modules
 
@@ -155,6 +157,38 @@ Each variant has the same address on every network. The service takes a module's
 
 > [!WARNING]
 > The 3-minute variants are for testnets only. The service cannot tell a testnet from a mainnet, so never list them on a mainnet network.
+
+#### Messages
+
+Optional. Every email and SMS (one-time codes and security alerts) is rendered from the [Mustache](https://mustache.github.io/mustache.5.html) templates in [`templates/`](templates/). Emails are responsive HTML with a plain-text alternative (SMTP sends both; email webhooks get the HTML). Omitted or `~`: the defaults below.
+
+```json
+"messages": {
+  "brand": {
+    "name": "Acme Wallet",
+    "logoUrl": "https://acme.example/email-logo.png",
+    "logoWidth": 120,
+    "primaryColor": "#4f46e5",
+    "websiteUrl": "https://acme.example",
+    "appUrl": "https://app.acme.example",
+    "supportEmail": "support@acme.example",
+    "footerText": "Acme Labs Ltd. · 1 Example Street, London"
+  },
+  "templatesDir": "./my-templates"
+}
+```
+
+* `brand`: What the built-in templates show. Every field is optional.
+	+ `name`: Used in the header (when there is no logo), the copy and the footer. Default `"Safe Recovery"`.
+	+ `logoUrl`: An `https` image shown in the header in place of the name, `logoWidth` pixels wide (16 to 520, default 120). Use a PNG at twice that width for sharp rendering.
+	+ `primaryColor`: A hex color (`#4f46e5` by default) for the brand mark, buttons, links and the code box. Text on it is white or near-black, whichever reads better, and text drawn in it is darkened when needed to stay readable.
+	+ `websiteUrl`: Links the logo and the footer.
+	+ `appUrl`: Adds an "Open <name>" button to security alerts.
+	+ `supportEmail`: Shown in the footer and in the alerts that ask the reader to get help. Defaults to `options.supportEmail`.
+	+ `footerText`: A line under the footer, such as a legal name and address.
+* `templatesDir`: A directory (relative to the working directory) laid out like `templates/`. Each file in it replaces the built-in file at the same path, so a subject line or the whole layout can be changed while everything else stays built-in. See [templates/README.md](templates/README.md) for the files and the values each template sees.
+
+Templates are checked at boot: a template with a syntax error, or an unknown key or invalid value in `messages`, stops the service from starting. `bun run messages:preview` renders every message with sample data to `build/message-previews/index.html` with the `messages` section of `config.json` (`--config <file>` and `--out <dir>` to change either).
 
 > [!TIP]
 The config file supports loading values from `.env`. Use `${ENV::VAR_NAME}` anywhere inside a string value and the named environment variable will be substituted in at boot. Examples: `"privateKey": "${ENV::PRIVATE_KEY}"` loads the whole field from the env variable, while `"jsonRpcEndpoint": "https://rpc.example.com/${ENV::RPC_API_KEY}"` only substitutes the key segment. Multiple substitutions in one string are supported. Missing env variables throw at boot.

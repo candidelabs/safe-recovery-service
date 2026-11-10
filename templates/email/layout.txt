@@ -1,0 +1,12 @@
+{{brand.name}}
+
+{{content}}
+
+--
+{{brand.name}}{{#brand.websiteUrl}} | {{brand.websiteUrl}}{{/brand.websiteUrl}}
+{{#brand.supportEmail}}
+Support: {{brand.supportEmail}}
+{{/brand.supportEmail}}
+{{#brand.footerText}}
+{{brand.footerText}}
+{{/brand.footerText}}

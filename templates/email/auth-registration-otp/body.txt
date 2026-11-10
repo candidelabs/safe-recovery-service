@@ -1,0 +1,15 @@
+Confirm your recovery email
+
+Your verification code: {{otp}}
+It expires in {{expiresInMinutes}} minutes.
+
+Enter this code to add this email address as a way to recover your account. If you ever lose access to it, a code sent here will help you get it back.
+
+Account: {{account.address}}
+{{#network}}
+Network: {{name}}
+{{/network}}
+
+Never share this code. Only enter it in the app where you asked for it. No one from {{brand.name}} will ever ask you for it.
+
+Didn't ask for this? You can ignore this email: nothing changes without the code.

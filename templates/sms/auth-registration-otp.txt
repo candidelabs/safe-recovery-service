@@ -1,0 +1,1 @@
+{{otp}} is your {{brand.name}} code to add this number as a recovery method for {{account.short}}{{#network}} on {{name}}{{/network}}. It expires in {{expiresInMinutes}} min. Never share it.

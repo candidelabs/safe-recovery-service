@@ -7,7 +7,7 @@ import {Configuration} from "../config/config-manager";
 import {ModuleSelection, Network} from "../models/network";
 import {Alerts} from "../models/alert/alerts";
 import {Signers} from "../models/signer/signers";
-import {MessageStatements} from "../utils/constants";
+import {MessageStatements, OTP_VALIDITY_MINUTES} from "../utils/constants";
 import {LookupAccount, lookupAccounts} from "../utils/account-lookup";
 import {
   AccountMetadata,
@@ -199,9 +199,11 @@ export const createRegistration = async (
   }
   //
   const [challenge, challengeHash] = await alertChannel.generateChallenge(account.toLowerCase());
-  await alertChannel.sendMessage("otpVerification", target, {
-    "subject": "OTP Verification for Safe Recovery",
-    "otp": challenge
+  await alertChannel.sendMessage("authRegistrationOtp", target, {
+    otp: challenge,
+    account,
+    chainId,
+    expiresInMinutes: OTP_VALIDITY_MINUTES,
   });
   //
   let authRegistrationRequest = await prisma.authRegistrationRequest.create(
@@ -216,7 +218,7 @@ export const createRegistration = async (
         challengeHash,
         verified: false,
         tries: 0,
-        expiresAt: new Date(Date.now() + 10*60*1000)
+        expiresAt: new Date(Date.now() + OTP_VALIDITY_MINUTES*60*1000)
       }
     }
   );
@@ -518,13 +520,17 @@ export const requestSignature = async (
         challengeHash,
         verified: false,
         tries: 0,
-        expiresAt: new Date(Date.now() + 10*60*1000),
+        expiresAt: new Date(Date.now() + OTP_VALIDITY_MINUTES*60*1000),
         authSignatureRequestId: authSignatureRequest.id,
       }
     });
-    alertChannel.sendMessage("otpVerification", registration.target, {
-      "subject": "OTP Verification for Safe Recovery",
-      "otp": challenge
+    alertChannel.sendMessage("signatureRequestOtp", registration.target, {
+      otp: challenge,
+      account,
+      chainId,
+      newOwners,
+      newThreshold,
+      expiresInMinutes: OTP_VALIDITY_MINUTES,
     });
     auths.push({
       challengeId: signatureRequestVerification.id,

@@ -1,0 +1,1 @@
+{{brand.name}}: {{otp}} approves the recovery of {{account.short}} on {{network.name}} to {{newOwnerCount}} new owner(s). Only enter it if you are recovering your account yourself. Never share it.
