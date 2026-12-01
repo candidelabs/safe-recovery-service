@@ -35,9 +35,23 @@ const resolveEnv = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? null).
   },
 )) ?? undefined;
 
-const config: PreviewConfig = fs.existsSync(configPath)
-  ? resolveEnv(JSON.parse(fs.readFileSync(configPath, "utf-8")) as PreviewConfig)
-  : {};
+// Only the values the preview reads are resolved, so a variable named elsewhere in the file (a signer key, an RPC
+// URL) need not be set to preview the messages.
+const readConfig = (file: string): PreviewConfig => {
+  if (!fs.existsSync(file)) return {};
+  const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as PreviewConfig;
+  const networks: NonNullable<PreviewConfig["networks"]> = {};
+  for (const [name, network] of Object.entries(raw.networks ?? {})) {
+    networks[name] = resolveEnv({chainId: network?.chainId, blockExplorerUrl: network?.blockExplorerUrl});
+  }
+  return {
+    options: {supportEmail: resolveEnv(raw.options?.supportEmail)},
+    messages: resolveEnv(raw.messages),
+    networks,
+  };
+};
+
+const config = readConfig(configPath);
 
 const titleCase = (name: string) => name.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 const networks: Record<number, NetworkInfo> = {...SAMPLE_NETWORKS};
