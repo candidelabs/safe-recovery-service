@@ -7,6 +7,9 @@ export enum EventType {
   RecoveryCanceled,
 }
 
+// How long a one-time code sent to an email address or phone number stays valid.
+export const OTP_VALIDITY_MINUTES = 10;
+
 export const MessageStatements = {
   "auth-register": "I authorize Safe Recovery Service to sign a recovery request for my account after I authenticate using {{target}} (via {{channel}})",
   "auth-fetch": "I request to retrieve all authentication methods currently registered to my account with Safe Recovery Service",

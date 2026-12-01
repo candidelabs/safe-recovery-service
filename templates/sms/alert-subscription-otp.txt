@@ -1,0 +1,1 @@
+{{otp}} is your {{brand.name}} code to turn on security alerts for {{account.short}}. It expires in {{expiresInMinutes}} min. Never share it.

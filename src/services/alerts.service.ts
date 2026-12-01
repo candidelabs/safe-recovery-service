@@ -7,7 +7,7 @@ import {Configuration} from "../config/config-manager";
 import {AlertSubscriptionNotification, Prisma} from "@prisma/client";
 import * as cron from "node-cron";
 import {SummaryMessageData} from "../utils/interfaces";
-import {MessageStatements} from "../utils/constants";
+import {MessageStatements, OTP_VALIDITY_MINUTES} from "../utils/constants";
 import {Network} from "../models/network";
 import {requireVerifiedTarget} from "./verification.service";
 import logger from "../utils/logger";
@@ -103,9 +103,10 @@ export const createSubscription = async (
   }
   //
   const [challenge, challengeHash] = await alertChannel.generateChallenge(account.toLowerCase()+owner.toLowerCase());
-  await alertChannel.sendMessage("otpVerification", target, {
-    "subject": "OTP Verification for Safe Recovery Module Alerts",
-    "otp": challenge
+  await alertChannel.sendMessage("alertSubscriptionOtp", target, {
+    otp: challenge,
+    account,
+    expiresInMinutes: OTP_VALIDITY_MINUTES,
   });
   //
   let alertSubscription = await prisma.alertSubscription.create(
@@ -119,7 +120,7 @@ export const createSubscription = async (
         challengeHash,
         verified: false,
         tries: 0,
-        expiresAt: new Date(Date.now() + 10*60*1000)
+        expiresAt: new Date(Date.now() + OTP_VALIDITY_MINUTES*60*1000)
       }
     }
   );
@@ -303,14 +304,7 @@ async function _sendNotification(target: string, notifications: AlertSubscriptio
       );
       await prisma.alertSubscriptionNotification.update({data: {deliveryStatus: "SENDING",}, where: {id: notification.id}});
   }
-  const success = await alertChannel.sendMessage(
-    "notification",
-    target,
-    {
-      argumentData: messages,
-      subject: "Security: Changes have been made to your social recovery setting",
-    }
-  );
+  const success = await alertChannel.sendMessage("notification", target, {summaries: messages});
   const delivery = { alertId: indexerAlertId, channel: alertChannel.channelName, count: notifications.length };
   if (success){
     log.info(delivery, "alert notifications sent");

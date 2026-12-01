@@ -8,7 +8,7 @@ import {SMSAlertChannel} from "../models/alert/sms-alert-channel";
 import {Network} from "../models/network";
 import {ethers} from "ethers";
 import {KMSSigner} from "../models/signer/kms-signer";
-import {e164Regex, periodToSeconds} from "../utils";
+import {e164Regex, periodToSeconds, toNormalCase} from "../utils";
 import {SmtpConfig, TwilioConfig, WebhookConfig} from "../utils/interfaces";
 import isURL from "validator/lib/isURL";
 import {registerSecret} from "../logging";
@@ -16,6 +16,8 @@ import logger from "../utils/logger";
 import {findRecoveryModuleVariant} from "../utils/recovery-modules";
 import {RecoveryModuleConfig} from "../models/recovery-module";
 import {MULTICALL3_ADDRESS} from "../utils/erc6492";
+import {MessagesConfig, parseMessagesConfig, RawMessagesConfig} from "../models/alert/messages/config";
+import {MessageRenderer} from "../models/alert/messages/renderer";
 
 const log = logger.child({ component: "config" });
 
@@ -90,8 +92,12 @@ type Config = {
       multicall3?: string;
       // the sponsored deployment of undeployed accounts from their stored init data (see parseDeployAccounts)
       deployAccounts?: unknown;
+      // links addresses and transactions in messages, e.g. "https://sepolia.etherscan.io"
+      blockExplorerUrl?: string;
     };
   };
+  // the brand and templates of the emails and SMS the service sends (see parseMessagesConfig)
+  messages?: RawMessagesConfig;
 };
 
 type IndexerConfig = {
@@ -110,6 +116,7 @@ export class Configuration {
   public skipFirstAccountSetupAlert!: boolean;
   public suppressAlerts!: boolean;
   public supportEmail?: string;
+  public messages!: MessagesConfig;
   public moduleFallbackDeprecation?: Date;
   public moduleFallbackSunset?: Date;
   public authentication!: ServiceAuthentication;
@@ -194,6 +201,7 @@ export class Configuration {
 
   private initializeConfig() {
     this.initializeOptions(this.config.options);
+    this.initializeMessages(this.config.messages);
     this.initializeSigners(this.config.signers);
     this.initializeAlerts(this.config.alerts);
     this.initializeNetworks(this.config.networks);
@@ -255,6 +263,15 @@ export class Configuration {
     this.counterfactualAccounts = parseCounterfactualAccounts(options.counterfactualAccounts);
     const {erc6492, storeInitData} = this.counterfactualAccounts;
     log.info({ erc6492, storeInitData }, "counterfactual accounts configured");
+  }
+
+  // Reads every template once, so a broken custom template fails the boot rather than a send.
+  private initializeMessages(messages: Config["messages"]) {
+    this.messages = parseMessagesConfig(messages, this.supportEmail);
+    MessageRenderer.configure(this.messages, (chainId) => {
+      const network = Network.instances.get(chainId.toString());
+      return network ? {name: toNormalCase(network.name), blockExplorerUrl: network.blockExplorerUrl} : undefined;
+    });
   }
 
   private initializeSigners(signers: Config["signers"]) {
@@ -505,6 +522,11 @@ export class Configuration {
         this.checkDeployAccounts(networkName, chainId, deployAccounts, networkConfig.guardian == "~" ? undefined : networkConfig.guardian);
       }
       //
+      const blockExplorerUrl = networkConfig.blockExplorerUrl === "~" ? undefined : networkConfig.blockExplorerUrl;
+      if (blockExplorerUrl !== undefined && (typeof blockExplorerUrl !== "string" || !isURL(blockExplorerUrl, {protocols: ["https", "http"], require_protocol: true}))) {
+        throw new Error(`Network '${networkName}' 'blockExplorerUrl' must be an absolute http(s) URL.`);
+      }
+      //
       new Network(
         networkName,
         chainId,
@@ -517,6 +539,7 @@ export class Configuration {
         networkConfig.alerts == "~" ? undefined : networkConfig.alerts,
         ethers.utils.getAddress(multicall3),
         deployAccounts,
+        blockExplorerUrl?.replace(/\/+$/, ""),
       );
     });
     if (Network.instances.instances.length === 0) {

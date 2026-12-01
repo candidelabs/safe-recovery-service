@@ -1,0 +1,4 @@
+{{#headline.recoveryExecuted}}Security alert: a recovery was started on your account{{/headline.recoveryExecuted}}
+{{#headline.recoveryFinalized}}Security alert: your account was recovered{{/headline.recoveryFinalized}}
+{{#headline.recoveryCanceled}}A recovery on your account was canceled{{/headline.recoveryCanceled}}
+{{#headline.settingsChanged}}Your account's recovery settings changed{{/headline.settingsChanged}}

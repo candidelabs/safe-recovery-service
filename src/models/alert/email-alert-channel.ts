@@ -1,7 +1,8 @@
 import { AlertChannel } from "./alert-channel";
 import nodemailer, {Transporter} from "nodemailer";
 import {ethers} from "ethers";
-import {getTemplate, MessageTemplates} from "./message-templates";
+import {MessageRenderer} from "./messages/renderer";
+import {MessageData, MessageTemplateId} from "./messages/types";
 import ky from "ky";
 import {SmtpConfig, WebhookConfig} from "../../utils/interfaces";
 
@@ -58,38 +59,17 @@ export class EmailAlertChannel extends AlertChannel {
     return ethers.utils.id(seed + challenge) === hashedChallenge;
   }
 
-  async sendMessage(templateId: MessageTemplates, target: string, templateOverrides?: Record<string, any>): Promise<boolean> {
+  async sendMessage<T extends MessageTemplateId>(templateId: T, target: string, data: MessageData[T]): Promise<boolean> {
     try {
-      const template = getTemplate("email", templateId);
-      if (!template) {
-        this.log.error({ templateId }, "message template not found");
-        return false;
-      }
-      let subject: string;
-      let body: string;
-      subject = template.subject;
-      if (typeof template.body === "function"){
-        if (templateOverrides) {
-          body = template.body(templateOverrides.argumentData)
-        }else{
-          body = template.body();
-        }
-      }else{
-        body = template.body;
-      }
-      if (templateOverrides) {
-        for (const [key, value] of Object.entries(templateOverrides)) {
-          if (key == "argumentData") continue;
-          subject = subject.replace(new RegExp(`{{${key}}}`, "g"), value);
-          body = body.replace(new RegExp(`{{${key}}}`, "g"), value);
-        }
-      }
+      const {subject, html, text} = MessageRenderer.instance().renderEmail(templateId, data);
       if (this.transporter){
+        // multipart/alternative: the plain-text part is for clients that do not show HTML
         const info = await this.transporter.sendMail({
           from: this.smtp!.from,
           to: target,
-          subject: subject,
-          [template.isHtml ? "html" : "text"]: body,
+          subject,
+          html,
+          text,
         });
 
         return (info.accepted as string[]).length > 0;
@@ -101,8 +81,8 @@ export class EmailAlertChannel extends AlertChannel {
         const webhookPayload = {
           channel: "email",
           target: target,
-          subject: subject,
-          [template.isHtml ? "html" : "text"]: body,
+          subject,
+          html,
         };
         const response = await ky.post(this.webhook!.endpoint, {json: webhookPayload, headers});
         if (response.status >= 200 && response.status < 300) {

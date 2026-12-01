@@ -1,0 +1,16 @@
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid {{theme.border}};border-radius:12px;border-collapse:separate;background-color:{{theme.panel}};">
+  <tr>
+    <td style="padding:14px 16px;">
+      <p style="margin:0 0 4px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">Account</p>
+      <p style="margin:0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{#account}}{{> address}}{{/account}}</p>
+    </td>
+  </tr>
+  {{#network}}
+  <tr>
+    <td style="padding:14px 16px;border-top:1px solid {{theme.border}};">
+      <p style="margin:0 0 4px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">Network</p>
+      <p style="margin:0;font-family:{{theme.font}};font-size:14px;line-height:20px;color:{{theme.ink}};">{{name}}</p>
+    </td>
+  </tr>
+  {{/network}}
+</table>

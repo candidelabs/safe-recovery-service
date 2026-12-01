@@ -11,6 +11,7 @@
     "lint": "eslint . && tsc --noEmit",
     "lint:fix": "eslint . --fix",
     "logging:selftest": "bun src/logging/selftest.ts",
+    "messages:preview": "bun scripts/preview-messages.ts",
     "prettier": "prettier --check '**'",
     "prettier:fix": "prettier --write '**'"
   },
@@ -29,6 +30,7 @@
     "http-status": "^2.1.0",
     "joi": "^17.13.3",
     "ky": "^1.7.5",
+    "mustache": "^4.2.0",
     "node-cron": "^3.0.3",
     "nodemailer": "^7.0.10",
     "pino": "^10.4.0",
@@ -43,6 +45,7 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/jest": "^29.5.14",
+    "@types/mustache": "^4.2.6",
     "@types/node": "^22.10.7",
     "@types/node-cron": "^3.0.11",
     "@types/nodemailer": "^6.4.17",

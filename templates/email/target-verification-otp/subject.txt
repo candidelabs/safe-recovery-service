@@ -1,0 +1,1 @@
+Your {{brand.name}} verification code

@@ -6,7 +6,9 @@ import {Alerts} from "../src/models/alert/alerts";
 import {AlertChannel} from "../src/models/alert/alert-channel";
 import {EmailAlertChannel} from "../src/models/alert/email-alert-channel";
 import {SMSAlertChannel} from "../src/models/alert/sms-alert-channel";
-import {getTemplate} from "../src/models/alert/message-templates";
+import {MessageRenderer} from "../src/models/alert/messages/renderer";
+import {parseMessagesConfig} from "../src/models/alert/messages/config";
+import {MessageData, MessageTemplateId} from "../src/models/alert/messages/types";
 import {Signers} from "../src/models/signer/signers";
 import {Signer} from "../src/models/signer/signer";
 import {AccountEventTracker} from "../src/models/events/account-event-tracker";
@@ -220,11 +222,11 @@ const channels: AlertChannel[] = [
     new EmailAlertChannel(INDEXER_ALERT, undefined, webhook),
     new SMSAlertChannel(INDEXER_ALERT, undefined, webhook),
 ];
-const sent: {templateId: string, alertId: string, channel: string, target: string, subject?: string, otp: string}[] = [];
+const sent: {templateId: MessageTemplateId, alertId: string, channel: string, target: string, data: MessageData[MessageTemplateId]}[] = [];
 for (const channel of channels) {
     Alerts.instance().addAlertChannel(channel.alertId, channel);
-    jest.spyOn(channel, "sendMessage").mockImplementation(async (templateId, target, overrides) => {
-        sent.push({templateId, alertId: channel.alertId, channel: channel.channelName, target, subject: overrides!.subject, otp: overrides!.otp});
+    jest.spyOn(channel, "sendMessage").mockImplementation(async (templateId, target, data) => {
+        sent.push({templateId, alertId: channel.alertId, channel: channel.channelName, target, data});
         return true;
     });
 }
@@ -269,7 +271,7 @@ const request = async (target: string, channel = "email") => {
 const codeFor = (target: string) => {
     const messages = sentTo(target);
     expect(messages.length).toBeGreaterThan(0);
-    return messages[messages.length - 1].otp;
+    return (messages[messages.length - 1].data as {otp: string}).otp;
 };
 const wrongCode = (code: string) => code === "000000" ? "111111" : "000000";
 // A token for a target given in its normalized form.
@@ -461,23 +463,37 @@ describe("routes", () => {
 });
 
 describe("targetVerificationOtp template", () => {
-    const render = (body: string, otp: string) => body.replace(/{{otp}}/g, otp);
+    // the built-in templates with the default brand; the message names no chain
+    const renderer = MessageRenderer.configure(parseMessagesConfig(undefined), () => undefined);
+    const data = {otp: "123456", expiresInMinutes: 10};
+    // what a mail client shows of the HTML: tags dropped, numeric entities decoded
+    const visibleText = (html: string) => html
+        .replace(/<!--[\s\S]*?-->/g, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
+        .replace(/\s+/g, " ");
 
-    test("the email says what the code does, that it does not approve a recovery, and shows it once", () => {
-        const email = getTemplate("email", "targetVerificationOtp");
-        const body = render(email.body, "123456");
-        expect(body).toContain("<div class=header>Verification code</div>");
-        expect(body).toContain("Someone asked to verify this address with Safe Recovery. Your code is:");
-        expect(body).toContain("With it, the app can show the accounts that use this address and add this address to an account.");
-        expect(body).toContain("This code does not approve a recovery: recovering an account always asks for a code of its own.");
-        expect(body).toContain("It is valid for 10 minutes. Do not share this code with anyone.");
-        expect(body).toContain("If this wasn't you, ignore this message: nothing changes without the code.");
-        expect(body.match(/\d{6}/g)).toEqual(["123456"]);
-        expect(email.subject).toBe("{{subject}}");
+    test("the email says what the code does, that it does not approve a recovery, and shows the code once", () => {
+        const {subject, html, text} = renderer.renderEmail("targetVerificationOtp", data);
+        expect(subject).toBe("Your Safe Recovery verification code");
+        for (const body of [visibleText(html), text.replace(/\s+/g, " ")]) {
+            expect(body).toContain("Verification code");
+            expect(body).toContain("Someone asked to verify this address with Safe Recovery. Your code is:");
+            expect(body).toContain("With it, the app can show the accounts that use this address and add this address to an account.");
+            expect(body).toContain("This code does not approve a recovery: recovering an account always asks for a code of its own.");
+            expect(body).toContain("expires in 10 minutes.");
+            expect(body).toContain("Never share this code.");
+            expect(body).toContain("If this wasn't you, ignore this message: nothing changes without the code.");
+            // it verifies the address, so it names no account and no chain
+            expect(body).not.toMatch(/0x[0-9a-fA-F]{40}|Account|Network/);
+        }
+        // the hidden preheader puts the code first in an inbox preview; the card shows it once
+        expect(visibleText(html).match(/\d{6}/g)).toEqual(["123456", "123456"]);
+        expect(text.match(/\d{6}/g)).toEqual(["123456"]);
     });
 
     test("the SMS is plain ASCII and fits one GSM-7 segment", () => {
-        const sms = render(getTemplate("sms", "targetVerificationOtp").body, "123456");
+        const sms = renderer.renderSms("targetVerificationOtp", data);
         expect(sms).toBe("123456 is your Safe Recovery code to verify this number for your accounts. It does not approve a recovery. Expires in 10 min. Never share it.");
         expect(sms).toMatch(/^[\x20-\x7E]+$/);
         expect(sms).toHaveLength(141);
@@ -495,8 +511,7 @@ describe("verification request (in-memory tables)", () => {
                 alertId: "alert-a",
                 channel: "email",
                 target,
-                subject: "Your Safe Recovery verification code",
-                otp: expect.stringMatching(/^\d{6}$/),
+                data: {otp: expect.stringMatching(/^\d{6}$/), expiresInMinutes: 10},
             }]);
             expect(verificationRow(challengeId)).toMatchObject({channel: "email", target, alertId: "alert-a", verified: false, tries: 0});
             expect(verificationRow(challengeId).tokenHash).toBeUndefined();
@@ -833,7 +848,11 @@ describe("register with a token (in-memory tables)", () => {
         const response = await registerWith(ACCOUNT_1, CHAIN_A, target);
         expect(response).toEqual({challengeId: expect.any(String)});
         const {challengeId} = response as {challengeId: string};
-        expect(sentTo(target)).toMatchObject([{templateId: "otpVerification", alertId: "alert-a", otp: expect.stringMatching(/^\d{6}$/)}]);
+        expect(sentTo(target)).toMatchObject([{
+            templateId: "authRegistrationOtp",
+            alertId: "alert-a",
+            data: {otp: expect.stringMatching(/^\d{6}$/), account: ACCOUNT_1, chainId: CHAIN_A, expiresInMinutes: 10},
+        }]);
         expect(mockTables.authRegistrationRequest.find((row) => row.id === challengeId)).toMatchObject({
             account: ACCOUNT_1, chainId: CHAIN_A, channel: "email", target, verified: false,
         });
@@ -911,7 +930,11 @@ describe("subscribe with a token (in-memory tables)", () => {
         const response = await subscribeWith(ACCOUNT_1, target);
         expect(response).toEqual({subscriptionId: expect.any(String)});
         expect(subscriptionsOf(target)).toEqual([expect.objectContaining({id: response.subscriptionId, active: false, verified: false})]);
-        expect(sentTo(target)).toMatchObject([{templateId: "otpVerification", alertId: INDEXER_ALERT}]);
+        expect(sentTo(target)).toMatchObject([{
+            templateId: "alertSubscriptionOtp",
+            alertId: INDEXER_ALERT,
+            data: {otp: expect.stringMatching(/^\d{6}$/), account: ACCOUNT_1, expiresInMinutes: 10},
+        }]);
         expect(addSubscription).not.toHaveBeenCalled();
     });
 });

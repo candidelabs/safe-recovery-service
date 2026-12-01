@@ -1,7 +1,8 @@
 import { AlertChannel } from "./alert-channel";
 import twilio, { Twilio } from "twilio";
 import {ethers} from "ethers";
-import {getTemplate, MessageTemplates} from "./message-templates";
+import {MessageRenderer} from "./messages/renderer";
+import {MessageData, MessageTemplateId} from "./messages/types";
 import {TwilioConfig, WebhookConfig} from "../../utils/interfaces";
 import ky from "ky";
 
@@ -91,29 +92,9 @@ export class SMSAlertChannel extends AlertChannel {
     return ethers.utils.id(seed + challenge) === hashedChallenge;
   }
 
-  async sendMessage(templateId: MessageTemplates, target: string, templateOverrides?: Record<string, any>): Promise<boolean> {
+  async sendMessage<T extends MessageTemplateId>(templateId: T, target: string, data: MessageData[T]): Promise<boolean> {
     try {
-      const template = getTemplate("sms", templateId);
-      if (!template) {
-        this.log.error({ templateId }, "message template not found");
-        return false;
-      }
-      let body: string;
-      if (typeof template.body === "function"){
-        if (templateOverrides) {
-          body = template.body(templateOverrides.argumentData)
-        }else{
-          body = template.body();
-        }
-      }else{
-        body = template.body;
-      }
-      if (templateOverrides) {
-        for (const [key, value] of Object.entries(templateOverrides)) {
-          if (key == "argumentData") continue;
-          body = body.replace(new RegExp(`{{${key}}}`, "g"), value);
-        }
-      }
+      const body = MessageRenderer.instance().renderSms(templateId, data);
       if (this.twilioClient){
         const message = await this.twilioClient.messages.create({
           body: body,

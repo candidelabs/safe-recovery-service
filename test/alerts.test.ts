@@ -1,5 +1,6 @@
 import supertest from 'supertest';
 import {app} from '../src/index';
+import {Configuration} from "../src/config/config-manager";
 import {SiweMessage} from "siwe";
 import * as dotenv from 'dotenv'
 import {ethers} from "ethers";
@@ -367,8 +368,8 @@ describe('alerts', ()=>{
             const emailId = lastEmail['ID'] as string;
             const fetchHtmlResponse = await fetch(`http://localhost:8025/view/${emailId}.html`)
             const htmlContent = await fetchHtmlResponse.text()
-            expect(lastEmail["Subject"]).toContain("Security: Changes have been made to your social recovery setting")
-            expect(htmlContent).toContain("RECOVERY EXECUTED")
+            expect(lastEmail["Subject"]).toBe("Security alert: a recovery was started on your account")
+            expect(htmlContent).toContain("Recovery started")
 
             console.log("start waiting for recovery grace period");
             await new Promise(resolve => setTimeout(resolve, 3*60*1000)); //3 minutes
@@ -390,8 +391,8 @@ describe('alerts', ()=>{
             const finalizeEmailId = finalizelastEmail['ID'] as string;
             const finalizeFetchHtmlResponse = await fetch(`http://localhost:8025/view/${finalizeEmailId}.html`)
             const finalizehtmlContent = await finalizeFetchHtmlResponse.text()
-            expect(finalizelastEmail["Subject"]).toContain("Security: Changes have been made to your social recovery setting")
-            expect(finalizehtmlContent).toContain("RECOVERY FINALIZED")
+            expect(finalizelastEmail["Subject"]).toBe("Security alert: your account was recovered")
+            expect(finalizehtmlContent).toContain("Recovery completed")
 
             console.log('alerts/subscriptions should fail with 400 to register if wrong message')
             await supertest(app).get('/v1/alerts/subscriptions/')
@@ -695,7 +696,8 @@ describe('alerts (verified-target token)', ()=>{
         for (;;) {
             const [message] = await messagesTo();
             if (message) {
-                expect(message.Subject).toBe("Your Safe Recovery verification code");
+                // the brand of config.json's 'messages' section, "Safe Recovery" without one
+                expect(message.Subject).toBe(`Your ${Configuration.instance().messages.brand.name} verification code`);
                 return /\d{6}/.exec(message.Snippet)![0];
             }
             if (Date.now() > deadline) throw new Error(`no verification code reached ${target}`);

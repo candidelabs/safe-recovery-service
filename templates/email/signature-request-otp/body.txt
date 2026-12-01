@@ -1,0 +1,16 @@
+Approve the recovery of your account
+
+Your approval code: {{otp}}
+It expires in {{expiresInMinutes}} minutes.
+
+Someone asked {{brand.name}}, a guardian of your account, to approve a recovery that replaces its owners. Enter this code only if you are recovering your account yourself.
+
+Account: {{account.address}}
+Network: {{network.name}}
+New owners after recovery:
+{{#newOwners}}
+  {{address}}
+{{/newOwners}}
+{{newThreshold}} of {{newOwnerCount}} must sign each transaction.
+
+Didn't ask for this recovery? Don't enter or share this code: someone may be trying to take over your account.{{#brand.supportEmail}} Contact us at {{brand.supportEmail}}.{{/brand.supportEmail}} No one from {{brand.name}} will ever ask you for this code.

@@ -1,4 +1,4 @@
-import {MessageTemplates} from "./message-templates";
+import {MessageData, MessageTemplateId} from "./messages/types";
 import type {Logger} from "../../logging";
 import logger from "../../utils/logger";
 
@@ -35,12 +35,13 @@ export abstract class AlertChannel {
   abstract verifyChallenge(challenge: string, hashedChallenge: string, seed: string): Promise<boolean>;
 
   /**
-   * Sends a message to the target using the alert channel.
-   * @param templateId The message template id.
+   * Renders a message template (see MessageRenderer) and sends it to the target.
+   * @param templateId The message to send.
    * @param target The target email address or phone number.
-   * @param templateOverrides The template overrides.
+   * @param data The values the template shows.
+   * @returns Whether the message was accepted for delivery (failures are logged, never thrown).
    */
-  abstract sendMessage(templateId: MessageTemplates, target: string, templateOverrides?: Record<string, any>): Promise<boolean>;
+  abstract sendMessage<T extends MessageTemplateId>(templateId: T, target: string, data: MessageData[T]): Promise<boolean>;
 
   /**
    * Performs a health check to determine if the alert channel is available.

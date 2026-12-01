@@ -1,0 +1,7 @@
+<p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.primaryText}};">Email verification</p>
+<h1 class="sr-h1" style="margin:0 0 14px 0;font-family:{{theme.font}};font-size:24px;line-height:32px;font-weight:700;letter-spacing:-0.3px;color:{{theme.ink}};">Verification code</h1>
+<p style="margin:0 0 24px 0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">Someone asked to verify this address with {{brand.name}}. Your code is:</p>
+{{> otp-code}}
+<p style="margin:0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">With it, the app can show the accounts that use this address and add this address to an account. <strong>This code does not approve a recovery:</strong> recovering an account always asks for a code of its own.</p>
+{{> never-share}}
+<p style="margin:24px 0 0 0;font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.muted}};">If this wasn't you, ignore this message: nothing changes without the code.</p>

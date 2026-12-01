@@ -7,7 +7,7 @@ import {GuardianAddedEvent} from "./guardian-added-event";
 import {GuardianRevokedEvent} from "./guardian-revoked-event";
 import {ChangedThresholdEvent} from "./changed-threshold-event";
 import {prisma} from "../../config/prisma-client";
-import {SummaryMessageData} from "../../utils/interfaces";
+import {NotificationDetails, SummaryMessageData} from "../../utils/interfaces";
 
 interface SubscriptionData {
   subscriptionId: string;
@@ -164,16 +164,28 @@ export class AccountEventTracker {
     const result: SummaryMessageData = {
       header: `Security: Changes have been made to your social recovery settings for account ${account} on ${toNormalCase(network.name)} (chainId: ${network.chainId}), Social Recovery Module v${module.version} (recovery period: ${formatRecoveryPeriod(module.recoveryPeriod)})`
     };
+    // the same facts as structured data for the message templates (JSON: no bigint, no undefined)
+    const details: NotificationDetails = {
+      account,
+      chainId: network.chainId,
+      networkName: toNormalCase(network.name),
+      module: {
+        address: module.address,
+        version: module.version,
+        recoveryPeriod: formatRecoveryPeriod(module.recoveryPeriod),
+      },
+      guardians: {added: [], removed: [], current: []},
+    };
 
     // Handle critical events
     if (latestRecoveryEvent) {
       const data = latestRecoveryEvent.getIndexedData();
       // v0.2.0 logs carry the proposed owners; v0.1.0 logs only their hash
       const newOwners = data.newOwners ? `New Owners:\n${(data.newOwners as string[]).join("\n")}\n` : "";
-      let details: string;
+      let critical: string;
       switch (latestRecoveryEvent.eventType) {
         case EventType.RecoveryExecuted:
-          details = `RECOVERY EXECUTED
+          critical = `RECOVERY EXECUTED
 ${newOwners}New Threshold: ${data.newThreshold}
 Nonce: ${data.nonce}
 Execute After: ${new Date(Number(data.executeAfter)*1000).toISOString()}
@@ -181,20 +193,36 @@ Guardian Approvals: ${data.guardiansApprovalCount}
 Block: ${latestRecoveryEvent.blockNumber}, Tx Hash: ${latestRecoveryEvent.transactionHash}`;
           break;
         case EventType.RecoveryFinalized:
-          details = `RECOVERY FINALIZED
+          critical = `RECOVERY FINALIZED
 ${newOwners}New Threshold: ${data.newThreshold}
 Nonce: ${data.nonce}
 Block: ${latestRecoveryEvent.blockNumber}, Tx Hash: ${latestRecoveryEvent.transactionHash}`;
           break;
         case EventType.RecoveryCanceled:
-          details = `RECOVERY CANCELED
+          critical = `RECOVERY CANCELED
 Nonce: ${data.nonce}
 Block: ${latestRecoveryEvent.blockNumber}, Tx Hash: ${latestRecoveryEvent.transactionHash}`;
           break;
         default:
-          details = '';
+          critical = '';
       }
-      result.critical = details
+      result.critical = critical
+
+      const executed = latestRecoveryEvent.eventType === EventType.RecoveryExecuted;
+      const status = executed ? "executed"
+        : latestRecoveryEvent.eventType === EventType.RecoveryFinalized ? "finalized" : "canceled";
+      details.recovery = {
+        status,
+        nonce: String(data.nonce),
+        blockNumber: Number(latestRecoveryEvent.blockNumber),
+        transactionHash: latestRecoveryEvent.transactionHash,
+        ...(status !== "canceled" && data.newOwners ? {newOwners: (data.newOwners as string[]).map(String)} : {}),
+        ...(status !== "canceled" && data.newThreshold !== undefined ? {newThreshold: String(data.newThreshold)} : {}),
+        ...(executed ? {
+          executeAfter: new Date(Number(data.executeAfter)*1000).toISOString(),
+          guardianApprovals: String(data.guardiansApprovalCount),
+        } : {}),
+      };
     }
 
     // Handle non-critical events
@@ -250,6 +278,13 @@ Block: ${latestRecoveryEvent.blockNumber}, Tx Hash: ${latestRecoveryEvent.transa
       result.accountChanges = summaryParts
     }
 
+    details.guardians = {
+      added: [...addedGuardians],
+      removed: [...revokedGuardians],
+      ...(latestThreshold !== undefined ? {threshold: latestThreshold.toString()} : {}),
+      current: currentGuardians.map(String),
+    };
+    result.details = details;
     return result;
   }
 }

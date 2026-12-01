@@ -1,0 +1,15 @@
+Turn on security alerts
+
+Your verification code: {{otp}}
+It expires in {{expiresInMinutes}} minutes.
+
+Enter this code to get security alerts for your account at this address. We'll tell you when its guardians change or a recovery starts, so you can act in time.
+
+Account: {{account.address}}
+{{#network}}
+Network: {{name}}
+{{/network}}
+
+Never share this code. Only enter it in the app where you asked for it. No one from {{brand.name}} will ever ask you for it.
+
+Didn't ask for this? You can ignore this email: no alerts are sent without the code.

@@ -37,6 +37,8 @@ export class Network {
   public indexer: Indexer;
   // Multicall3, which simulates the deployment of an undeployed account (ERC-6492 signatures)
   public multicall3: string;
+  // base URL of a block explorer (no trailing slash): messages link addresses and transactions to it
+  public blockExplorerUrl?: string;
   private counterfactualSupport?: Promise<boolean>;
   // The settled answer of supportsCounterfactual(): unset until the first check ends, and again after a failed one.
   // Read where no RPC call may be awaited (getNetworkConfig).
@@ -59,6 +61,7 @@ export class Network {
     alert: string | undefined,
     multicall3: string,
     deployAccounts: DeployAccounts = {enabled: false},
+    blockExplorerUrl?: string,
   ) {
     this.name = name;
     this.chainId = chainId;
@@ -74,6 +77,7 @@ export class Network {
     this.alert = alert;
     this.multicall3 = multicall3;
     this.deployAccounts = deployAccounts;
+    this.blockExplorerUrl = blockExplorerUrl;
     this.indexer = new Indexer(this);
     this.indexer.start();
     Network.supportedChainIds.push(chainId);

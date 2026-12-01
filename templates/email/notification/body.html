@@ -1,0 +1,153 @@
+{{#headline.recoveryExecuted}}
+<p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.danger}};">Security alert</p>
+<h1 class="sr-h1" style="margin:0 0 14px 0;font-family:{{theme.font}};font-size:24px;line-height:32px;font-weight:700;letter-spacing:-0.3px;color:{{theme.ink}};">A recovery was started on your account</h1>
+<p style="margin:0 0 20px 0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">A recovery has started that will replace the owners of your account{{#primary.account}} <strong style="font-family:{{theme.mono}};font-size:14px;color:{{theme.ink}};white-space:nowrap;">{{short}}</strong>{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}}. If you started it, there is nothing to do.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
+  <tr>
+    <td style="padding:16px 18px;background-color:{{theme.dangerSoft}};border:1px solid {{theme.dangerBorder}};border-radius:12px;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.danger}};">
+      <strong>Not you? Cancel the recovery now.</strong> Open your wallet and cancel it before the recovery period ends{{#primary.recovery.executeAfter}} on <strong>{{.}}</strong>{{/primary.recovery.executeAfter}}. After that, the new owners can complete it and take control of your account.
+    </td>
+  </tr>
+</table>
+{{/headline.recoveryExecuted}}
+{{#headline.recoveryFinalized}}
+<p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.danger}};">Security alert</p>
+<h1 class="sr-h1" style="margin:0 0 14px 0;font-family:{{theme.font}};font-size:24px;line-height:32px;font-weight:700;letter-spacing:-0.3px;color:{{theme.ink}};">Your account was recovered</h1>
+<p style="margin:0 0 20px 0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">A recovery was completed on your account{{#primary.account}} <strong style="font-family:{{theme.mono}};font-size:14px;color:{{theme.ink}};white-space:nowrap;">{{short}}</strong>{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}}: its owners have been replaced.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate;">
+  <tr>
+    <td style="padding:16px 18px;background-color:{{theme.dangerSoft}};border:1px solid {{theme.dangerBorder}};border-radius:12px;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.danger}};">
+      <strong>Didn't expect this?</strong> Someone else may now control your account.{{#brand.supportEmail}} Contact us right away at <a href="mailto:{{brand.supportEmail}}" style="color:{{theme.danger}};text-decoration:underline;">{{brand.supportEmail}}</a>.{{/brand.supportEmail}}{{^brand.supportEmail}} Contact support right away.{{/brand.supportEmail}}
+    </td>
+  </tr>
+</table>
+{{/headline.recoveryFinalized}}
+{{#headline.recoveryCanceled}}
+<p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.primaryText}};">Security update</p>
+<h1 class="sr-h1" style="margin:0 0 14px 0;font-family:{{theme.font}};font-size:24px;line-height:32px;font-weight:700;letter-spacing:-0.3px;color:{{theme.ink}};">A recovery was canceled</h1>
+<p style="margin:0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">A pending recovery on your account{{#primary.account}} <strong style="font-family:{{theme.mono}};font-size:14px;color:{{theme.ink}};white-space:nowrap;">{{short}}</strong>{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}} was canceled. Its owners did not change.</p>
+{{/headline.recoveryCanceled}}
+{{#headline.settingsChanged}}
+<p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.primaryText}};">Security update</p>
+<h1 class="sr-h1" style="margin:0 0 14px 0;font-family:{{theme.font}};font-size:24px;line-height:32px;font-weight:700;letter-spacing:-0.3px;color:{{theme.ink}};">Your recovery settings changed</h1>
+<p style="margin:0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">The guardians who can help recover your account{{#primary.account}} <strong style="font-family:{{theme.mono}};font-size:14px;color:{{theme.ink}};white-space:nowrap;">{{short}}</strong>{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}} changed. Check below that these are the changes you made.</p>
+{{/headline.settingsChanged}}
+{{#isBatch}}
+<p style="margin:20px 0 0 0;font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.muted}};">This email covers {{count}} updates.</p>
+{{/isBatch}}
+{{#summaries}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 0 0;border:1px solid {{theme.border}};border-radius:12px;border-collapse:separate;border-collapse:separate;">
+  <tr>
+    <td style="padding:16px 20px;background-color:{{theme.panel}};border-radius:12px 12px 0 0;">
+      <p style="margin:0 0 4px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">Account{{#network}} on {{name}}{{/network}}</p>
+      <p style="margin:0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{#account}}{{> address}}{{/account}}{{^account}}Unknown account{{/account}}</p>
+    </td>
+  </tr>
+  {{#recovery}}
+  <tr>
+    <td style="padding:20px;border-top:1px solid {{theme.border}};">
+      {{#executed}}
+      <span style="display:inline-block;padding:3px 10px;border-radius:999px;background-color:{{theme.dangerSoft}};border:1px solid {{theme.dangerBorder}};font-family:{{theme.font}};font-size:12px;line-height:18px;font-weight:600;color:{{theme.danger}};">Recovery started</span>
+      <p style="margin:12px 0 0 0;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.text}};">{{#executeAfter}}It can be completed after <strong style="color:{{theme.ink}};">{{.}}</strong>, when the recovery period ends.{{/executeAfter}}{{^executeAfter}}It can be completed once the recovery period ends.{{/executeAfter}}</p>
+      {{/executed}}
+      {{#finalized}}
+      <span style="display:inline-block;padding:3px 10px;border-radius:999px;background-color:{{theme.dangerSoft}};border:1px solid {{theme.dangerBorder}};font-family:{{theme.font}};font-size:12px;line-height:18px;font-weight:600;color:{{theme.danger}};">Recovery completed</span>
+      <p style="margin:12px 0 0 0;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.text}};">The account owners have been replaced.</p>
+      {{/finalized}}
+      {{#canceled}}
+      <span style="display:inline-block;padding:3px 10px;border-radius:999px;background-color:{{theme.panel}};border:1px solid {{theme.border}};font-family:{{theme.font}};font-size:12px;line-height:18px;font-weight:600;color:{{theme.text}};">Recovery canceled</span>
+      <p style="margin:12px 0 0 0;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.text}};">The account owners did not change.</p>
+      {{/canceled}}
+      {{#hasNewOwners}}
+      <p style="margin:16px 0 6px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">New owners</p>
+      {{#newOwners}}
+      <p style="margin:0 0 4px 0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{> address}}</p>
+      {{/newOwners}}
+      {{/hasNewOwners}}
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:16px 0 0 0;border-collapse:separate;">
+        {{#newThreshold}}
+        <tr>
+          <td style="padding:6px 0;border-top:1px solid {{theme.border}};font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.muted}};">Signatures required</td>
+          <td align="right" style="padding:6px 0;border-top:1px solid {{theme.border}};font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.ink}};">{{.}}</td>
+        </tr>
+        {{/newThreshold}}
+        {{#guardianApprovals}}
+        <tr>
+          <td style="padding:6px 0;border-top:1px solid {{theme.border}};font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.muted}};">Guardian approvals</td>
+          <td align="right" style="padding:6px 0;border-top:1px solid {{theme.border}};font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.ink}};">{{.}}</td>
+        </tr>
+        {{/guardianApprovals}}
+        <tr>
+          <td style="padding:6px 0;border-top:1px solid {{theme.border}};font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.muted}};">Transaction</td>
+          <td align="right" style="padding:6px 0;border-top:1px solid {{theme.border}};font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{#transaction}}{{#url}}<a href="{{url}}" target="_blank" style="color:{{theme.primaryText}};text-decoration:none;">{{short}}&nbsp;&#8599;</a>{{/url}}{{^url}}{{hash}}{{/url}}{{/transaction}}</td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+  {{/recovery}}
+  {{#guardians}}
+  {{#hasChanges}}
+  <tr>
+    <td style="padding:20px;border-top:1px solid {{theme.border}};">
+      <p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:15px;line-height:22px;font-weight:600;color:{{theme.ink}};">Guardian changes</p>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+        {{#added}}
+        <tr>
+          <td width="84" valign="top" style="padding:4px 0;"><span style="display:inline-block;padding:1px 8px;border-radius:999px;background-color:{{theme.successSoft}};border:1px solid {{theme.successBorder}};font-family:{{theme.font}};font-size:11px;line-height:18px;font-weight:600;color:{{theme.success}};">Added</span></td>
+          <td valign="top" style="padding:4px 0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{> address}}</td>
+        </tr>
+        {{/added}}
+        {{#removed}}
+        <tr>
+          <td width="84" valign="top" style="padding:4px 0;"><span style="display:inline-block;padding:1px 8px;border-radius:999px;background-color:{{theme.dangerSoft}};border:1px solid {{theme.dangerBorder}};font-family:{{theme.font}};font-size:11px;line-height:18px;font-weight:600;color:{{theme.danger}};">Removed</span></td>
+          <td valign="top" style="padding:4px 0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{> address}}</td>
+        </tr>
+        {{/removed}}
+      </table>
+      {{#threshold}}
+      <p style="margin:10px 0 0 0;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.text}};">Guardian approvals needed to recover: <strong style="color:{{theme.ink}};">{{.}}</strong></p>
+      {{/threshold}}
+    </td>
+  </tr>
+  {{/hasChanges}}
+  <tr>
+    <td style="padding:20px;border-top:1px solid {{theme.border}};">
+      <p style="margin:0 0 6px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">Current guardians ({{currentCount}})</p>
+      {{#current}}
+      <p style="margin:0 0 4px 0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{> address}}{{#isNew}}&nbsp;<span style="font-family:{{theme.font}};font-size:11px;font-weight:600;color:{{theme.success}};">NEW</span>{{/isNew}}</p>
+      {{/current}}
+      {{^hasCurrent}}
+      <p style="margin:0;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.text}};">This account has no guardians on this recovery module.</p>
+      {{/hasCurrent}}
+    </td>
+  </tr>
+  {{/guardians}}
+  {{#legacy}}
+  <tr>
+    <td style="padding:20px;border-top:1px solid {{theme.border}};">
+      <p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:14px;line-height:22px;color:{{theme.text}};">{{header}}</p>
+      {{#lines}}
+      <p style="margin:0 0 4px 0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{.}}</p>
+      {{/lines}}
+    </td>
+  </tr>
+  {{/legacy}}
+  {{#module}}
+  <tr>
+    <td style="padding:12px 20px;border-top:1px solid {{theme.border}};font-family:{{theme.font}};font-size:12px;line-height:18px;color:{{theme.muted}};">
+      Recovery module v{{version}} &middot; {{recoveryPeriod}} recovery period &middot; {{#url}}<a href="{{url}}" target="_blank" style="color:{{theme.muted}};text-decoration:underline;">{{short}}</a>{{/url}}{{^url}}<span style="font-family:{{theme.mono}};">{{short}}</span>{{/url}}
+    </td>
+  </tr>
+  {{/module}}
+</table>
+{{/summaries}}
+{{#brand.appUrl}}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 0 0;">
+  <tr>
+    <td align="center" bgcolor="{{theme.primary}}" style="border-radius:10px;background-color:{{theme.primary}};">
+      <a href="{{brand.appUrl}}" target="_blank" style="display:inline-block;padding:12px 24px;font-family:{{theme.font}};font-size:15px;line-height:20px;font-weight:600;color:{{theme.onPrimary}};text-decoration:none;border-radius:10px;">Open {{brand.name}}</a>
+    </td>
+  </tr>
+</table>
+{{/brand.appUrl}}
+<p style="margin:28px 0 0 0;font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.muted}};">You're getting this email because security alerts are on for this account. You can turn them off in the app where you set them up.</p>

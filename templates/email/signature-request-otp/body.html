@@ -1,0 +1,34 @@
+<p style="margin:0 0 10px 0;font-family:{{theme.font}};font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.danger}};">Recovery approval</p>
+<h1 class="sr-h1" style="margin:0 0 14px 0;font-family:{{theme.font}};font-size:24px;line-height:32px;font-weight:700;letter-spacing:-0.3px;color:{{theme.ink}};">Approve the recovery of your account</h1>
+<p style="margin:0 0 24px 0;font-family:{{theme.font}};font-size:15px;line-height:24px;color:{{theme.text}};">Someone asked {{brand.name}}, a guardian of your account, to approve a recovery that replaces its owners. Enter this code only if you are recovering your account yourself.</p>
+{{> otp-code}}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid {{theme.border}};border-radius:12px;border-collapse:separate;background-color:{{theme.panel}};">
+  <tr>
+    <td style="padding:14px 16px;">
+      <p style="margin:0 0 4px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">Account</p>
+      <p style="margin:0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{#account}}{{> address}}{{/account}}</p>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:14px 16px;border-top:1px solid {{theme.border}};">
+      <p style="margin:0 0 4px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">Network</p>
+      <p style="margin:0;font-family:{{theme.font}};font-size:14px;line-height:20px;color:{{theme.ink}};">{{network.name}}</p>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:14px 16px;border-top:1px solid {{theme.border}};">
+      <p style="margin:0 0 6px 0;font-family:{{theme.font}};font-size:11px;line-height:16px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:{{theme.muted}};">New owners after recovery</p>
+      {{#newOwners}}
+      <p style="margin:0 0 4px 0;font-family:{{theme.mono}};font-size:13px;line-height:20px;color:{{theme.ink}};word-break:break-all;">{{> address}}</p>
+      {{/newOwners}}
+      <p style="margin:6px 0 0 0;font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.text}};">{{newThreshold}} of {{newOwnerCount}} must sign each transaction.</p>
+    </td>
+  </tr>
+</table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 0 0;border-collapse:separate;">
+  <tr>
+    <td style="padding:14px 16px;background-color:{{theme.dangerSoft}};border:1px solid {{theme.dangerBorder}};border-radius:12px;font-family:{{theme.font}};font-size:13px;line-height:20px;color:{{theme.danger}};">
+      <strong>Didn't ask for this recovery?</strong> Don't enter or share this code: someone may be trying to take over your account.{{#brand.supportEmail}} Contact us at <a href="mailto:{{brand.supportEmail}}" style="color:{{theme.danger}};text-decoration:underline;">{{brand.supportEmail}}</a>.{{/brand.supportEmail}} No one from {{brand.name}} will ever ask you for this code.
+    </td>
+  </tr>
+</table>

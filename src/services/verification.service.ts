@@ -108,8 +108,8 @@ export const requestVerification = async (channel: string, target: string): Prom
   // not awaited, and only once the response is written, so sending does not change its timing
   setImmediate(() => {
     void alertChannel.sendMessage("targetVerificationOtp", target, {
-      "subject": "Your Safe Recovery verification code",
-      "otp": challenge,
+      otp: challenge,
+      expiresInMinutes: VERIFICATION_VALIDITY_MS / 60_000,
     });
   });
   log.info({ challengeId: verification.id, channel, reused: false }, "target verification requested");

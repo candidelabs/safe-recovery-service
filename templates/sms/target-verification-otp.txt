@@ -1,0 +1,1 @@
+{{otp}} is your {{brand.name}} code to verify this number for your accounts. It does not approve a recovery. Expires in {{expiresInMinutes}} min. Never share it.

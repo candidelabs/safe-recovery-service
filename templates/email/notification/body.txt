@@ -1,0 +1,102 @@
+{{#headline.recoveryExecuted}}
+SECURITY ALERT: A recovery was started on your account
+
+A recovery has started that will replace the owners of your account{{#primary.account}} {{short}}{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}}. If you started it, there is nothing to do.
+
+Not you? Cancel the recovery now. Open your wallet and cancel it before the recovery period ends{{#primary.recovery.executeAfter}} on {{.}}{{/primary.recovery.executeAfter}}. After that, the new owners can complete it and take control of your account.
+{{/headline.recoveryExecuted}}
+{{#headline.recoveryFinalized}}
+SECURITY ALERT: Your account was recovered
+
+A recovery was completed on your account{{#primary.account}} {{short}}{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}}: its owners have been replaced.
+
+Didn't expect this? Someone else may now control your account.{{#brand.supportEmail}} Contact us right away at {{brand.supportEmail}}.{{/brand.supportEmail}}{{^brand.supportEmail}} Contact support right away.{{/brand.supportEmail}}
+{{/headline.recoveryFinalized}}
+{{#headline.recoveryCanceled}}
+A recovery was canceled
+
+A pending recovery on your account{{#primary.account}} {{short}}{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}} was canceled. Its owners did not change.
+{{/headline.recoveryCanceled}}
+{{#headline.settingsChanged}}
+Your recovery settings changed
+
+The guardians who can help recover your account{{#primary.account}} {{short}}{{/primary.account}}{{#primary.network}} on {{name}}{{/primary.network}} changed. Check below that these are the changes you made.
+{{/headline.settingsChanged}}
+{{#isBatch}}
+
+This email covers {{count}} updates.
+{{/isBatch}}
+{{#summaries}}
+
+------------------------------------------------------------
+Account: {{#account}}{{address}}{{/account}}{{^account}}unknown{{/account}}
+{{#network}}
+Network: {{name}}
+{{/network}}
+{{#recovery}}
+
+{{#executed}}
+Recovery started{{#executeAfter}}: it can be completed after {{.}}{{/executeAfter}}
+{{/executed}}
+{{#finalized}}
+Recovery completed: the account owners have been replaced
+{{/finalized}}
+{{#canceled}}
+Recovery canceled: the account owners did not change
+{{/canceled}}
+{{#hasNewOwners}}
+New owners:
+{{#newOwners}}
+  {{address}}
+{{/newOwners}}
+{{/hasNewOwners}}
+{{#newThreshold}}
+Signatures required: {{.}}
+{{/newThreshold}}
+{{#guardianApprovals}}
+Guardian approvals: {{.}}
+{{/guardianApprovals}}
+Transaction: {{#transaction}}{{#url}}{{url}}{{/url}}{{^url}}{{hash}}{{/url}}{{/transaction}}
+{{/recovery}}
+{{#guardians}}
+{{#hasChanges}}
+
+Guardian changes:
+{{#added}}
+  + added    {{address}}
+{{/added}}
+{{#removed}}
+  - removed  {{address}}
+{{/removed}}
+{{#threshold}}
+Guardian approvals needed to recover: {{.}}
+{{/threshold}}
+{{/hasChanges}}
+
+Current guardians ({{currentCount}}):
+{{#current}}
+  {{address}}{{#isNew}} (new){{/isNew}}
+{{/current}}
+{{^hasCurrent}}
+  none on this recovery module
+{{/hasCurrent}}
+{{/guardians}}
+{{#legacy}}
+
+{{header}}
+{{#lines}}
+  {{.}}
+{{/lines}}
+{{/legacy}}
+{{#module}}
+
+Recovery module v{{version}}, {{recoveryPeriod}} recovery period ({{address}})
+{{/module}}
+{{/summaries}}
+------------------------------------------------------------
+{{#brand.appUrl}}
+
+Open {{brand.name}}: {{brand.appUrl}}
+{{/brand.appUrl}}
+
+You're getting this email because security alerts are on for this account. You can turn them off in the app where you set them up.
