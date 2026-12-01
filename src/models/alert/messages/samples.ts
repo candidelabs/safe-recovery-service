@@ -108,6 +108,9 @@ export const MESSAGE_SAMPLES: MessageSample[] = [
   sample("alert-subscription-otp", "alertSubscriptionOtp", {
     otp: SAMPLE_OTP, account: ACCOUNT, expiresInMinutes: 10,
   }),
+  sample("target-verification-otp", "targetVerificationOtp", {
+    otp: SAMPLE_OTP, expiresInMinutes: 10,
+  }),
   sample("notification-recovery-started", "notification", {summaries: [executed]}),
   sample("notification-recovery-completed", "notification", {summaries: [finalized]}),
   sample("notification-recovery-canceled", "notification", {summaries: [canceled]}),

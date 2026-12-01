@@ -445,7 +445,7 @@ A client can prove that the user controls an email address or phone number once,
 {"channel": "email", "target": "user@example.com"}
 ```
 
-`channel` is `email` or `sms`. The response is `{"challengeId": "<id>"}`, and a code is sent to the target, after the response.
+`channel` is `email` or `sms`. The response is `{"challengeId": "<id>"}`, and a code is sent to the target, after the response (the `target-verification-otp` message, see [Messages](#messages): it names no account and says the code does not approve a recovery).
 
 * Every valid target gets a code, registered or not, and the response is the same for all.
 * The target is normalized as for `register`: an email address is trimmed and lower-cased, a phone number becomes E.164 (checked with Twilio Lookup when the channel uses Twilio).

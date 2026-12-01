@@ -1,0 +1,10 @@
+Verification code
+
+Someone asked to verify this address with {{brand.name}}. Your code is: {{otp}}
+It expires in {{expiresInMinutes}} minutes.
+
+With it, the app can show the accounts that use this address and add this address to an account. This code does not approve a recovery: recovering an account always asks for a code of its own.
+
+Never share this code. Only enter it in the app where you asked for it. No one from {{brand.name}} will ever ask you for it.
+
+If this wasn't you, ignore this message: nothing changes without the code.

@@ -50,12 +50,23 @@ describe("built-in message templates", () => {
   });
 
   it("put the code before any other six digits in the OTP emails", () => {
-    for (const name of ["auth-registration-otp", "signature-request-otp", "alert-subscription-otp"]) {
+    for (const name of ["auth-registration-otp", "signature-request-otp", "alert-subscription-otp", "target-verification-otp"]) {
       const {html, text} = email(renderer, name);
       expect(/\d{6}/.exec(visibleText(html))?.[0]).toBe(SAMPLE_OTP);
       expect(/\d{6}/.exec(text)?.[0]).toBe(SAMPLE_OTP);
       expect(sms(renderer, name)).toContain(SAMPLE_OTP);
     }
+  });
+
+  it("show the brand in the target verification code, and no account or chain", () => {
+    const branded = configure(parseMessagesConfig({brand: {name: "Acme"}}));
+    const {subject, text} = email(branded, "target-verification-otp");
+    expect(subject).toBe("Your Acme verification code");
+    expect(text).toContain("Someone asked to verify this address with Acme. Your code is:");
+    expect(text).not.toMatch(/0x[0-9a-fA-F]{40}|Account:|Network:/);
+    expect(sms(branded, "target-verification-otp")).toBe(
+      `${SAMPLE_OTP} is your Acme code to verify this number for your accounts. It does not approve a recovery. Expires in 10 min. Never share it.`,
+    );
   });
 
   it("keep SMS to ASCII, so no message falls back to UCS-2", () => {

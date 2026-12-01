@@ -1,0 +1,1 @@
+{{otp}} is your verification code. It expires in {{expiresInMinutes}} minutes.

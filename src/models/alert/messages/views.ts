@@ -8,6 +8,7 @@ import {
   NotificationMessageData,
   OtpMessageData,
   SignatureRequestOtpMessageData,
+  TargetVerificationOtpMessageData,
 } from "./types";
 
 // The values a template sees. Every key a template may test is always present (undefined when it
@@ -34,6 +35,8 @@ export const buildView = <T extends MessageTemplateId>(
       return {...base, ...notificationView(data as NotificationMessageData, context)};
     case "signatureRequestOtp":
       return {...base, ...signatureRequestOtpView(data as SignatureRequestOtpMessageData, context)};
+    case "targetVerificationOtp":
+      return {...base, ...targetVerificationOtpView(data as TargetVerificationOtpMessageData)};
     default:
       return {...base, ...otpView(data as OtpMessageData, context)};
   }
@@ -65,6 +68,14 @@ const signatureRequestOtpView = (data: SignatureRequestOtpMessageData, context: 
     newThreshold: data.newThreshold,
   };
 };
+
+// No account and no chain: the code verifies the address itself.
+const targetVerificationOtpView = (data: TargetVerificationOtpMessageData) => ({
+  otp: data.otp,
+  expiresInMinutes: data.expiresInMinutes,
+  account: undefined,
+  network: undefined,
+});
 
 type RecoveryStatus = NonNullable<NotificationDetails["recovery"]>["status"];
 // the most serious event of a batch picks the subject and the opening lines

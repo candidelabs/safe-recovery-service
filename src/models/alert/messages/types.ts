@@ -6,6 +6,7 @@ export const MESSAGE_TEMPLATE_IDS = [
   "authRegistrationOtp",
   "signatureRequestOtp",
   "alertSubscriptionOtp",
+  "targetVerificationOtp",
   "notification",
 ] as const;
 export type MessageTemplateId = typeof MESSAGE_TEMPLATE_IDS[number];
@@ -14,6 +15,7 @@ export const TEMPLATE_FILES: Record<MessageTemplateId, string> = {
   authRegistrationOtp: "auth-registration-otp",
   signatureRequestOtp: "signature-request-otp",
   alertSubscriptionOtp: "alert-subscription-otp",
+  targetVerificationOtp: "target-verification-otp",
   notification: "notification",
 };
 
@@ -33,6 +35,13 @@ export interface SignatureRequestOtpMessageData extends OtpMessageData {
   newThreshold: number;
 }
 
+// The code that verifies an email address or phone number (POST /v1/auth/verification/request). It belongs to the
+// address, not to an account or a chain, so it names neither.
+export interface TargetVerificationOtpMessageData {
+  otp: string;
+  expiresInMinutes: number;
+}
+
 export interface NotificationMessageData {
   // one per (account, chainId, module), batched per target
   summaries: SummaryMessageData[];
@@ -42,6 +51,7 @@ export interface MessageData {
   authRegistrationOtp: OtpMessageData;
   signatureRequestOtp: SignatureRequestOtpMessageData;
   alertSubscriptionOtp: OtpMessageData;
+  targetVerificationOtp: TargetVerificationOtpMessageData;
   notification: NotificationMessageData;
 }
 

@@ -33,9 +33,10 @@ sms/
 
 | `<message>` | Sent when |
 | --- | --- |
-| `auth-registration-otp` | an account registers this email address or phone number as a recovery method (`POST /v1/auth/register`) |
+| `auth-registration-otp` | an account registers this email address or phone number as a recovery method (`POST /v1/auth/register` without a `verifiedTargetToken`) |
 | `signature-request-otp` | a recovery asks the service's guardian for its signature (`POST /v1/auth/signature/request`), to every registered method |
-| `alert-subscription-otp` | an owner subscribes this address or number to security alerts (`POST /v1/alerts/subscribe`) |
+| `alert-subscription-otp` | an owner subscribes this address or number to security alerts (`POST /v1/alerts/subscribe` without a `verifiedTargetToken`) |
+| `target-verification-otp` | an app verifies this address or number, registered or not (`POST /v1/auth/verification/request`). The `verifiedTargetToken` it yields stands in for a code in the account lookup, `register`, `subscribe` and the sponsored deployment, never in a recovery |
 | `notification` | the indexer finds guardian or recovery events on a subscribed account (batched per recipient for 60 seconds) |
 
 `layout.html` gets the rendered `body.html` as `{{{content}}}` (triple braces: it is HTML already), and `subject` and `preheader` as rendered text. `layout.txt` gets the rendered `body.txt` as `{{content}}`.
@@ -70,8 +71,8 @@ An **address** is `{address, short, url}`: `address` is the checksummed address,
 | --- | --- |
 | `otp` | the code |
 | `expiresInMinutes` | how long it is valid |
-| `account` | the account (an address) |
-| `network.name`, `network.chainId` | the chain the code is for; empty for `alert-subscription-otp`, whose alerts cover every chain |
+| `account` | the account (an address); empty for `target-verification-otp`, which verifies the address or number itself |
+| `network.name`, `network.chainId` | the chain the code is for; empty for `alert-subscription-otp`, whose alerts cover every chain, and for `target-verification-otp` |
 | `newOwners` (list of addresses), `newOwnerCount`, `newThreshold` | `signature-request-otp` only: the owners and threshold the account will have after the recovery |
 
 ### `notification`
