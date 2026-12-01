@@ -66,7 +66,7 @@ beforeAll(() => {
 });
 
 const VERIFICATION_SUBJECT = "Your Safe Recovery verification code";
-const REGISTRATION_SUBJECT = "OTP Verification for Safe Recovery";
+const REGISTRATION_SUBJECT = "Confirm your recovery email for Safe Recovery";
 const MAILPIT = "http://localhost:8025/api/v1";
 type MailpitMessage = {ID: string, To: {Address: string}[], Subject: string, Snippet: string};
 const messagesTo = async (address: string): Promise<MailpitMessage[]> => {

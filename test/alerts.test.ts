@@ -1,5 +1,6 @@
 import supertest from 'supertest';
 import {app} from '../src/index';
+import {Configuration} from "../src/config/config-manager";
 import {SiweMessage} from "siwe";
 import * as dotenv from 'dotenv'
 import {ethers} from "ethers";
@@ -695,7 +696,8 @@ describe('alerts (verified-target token)', ()=>{
         for (;;) {
             const [message] = await messagesTo();
             if (message) {
-                expect(message.Subject).toBe("Your Safe Recovery verification code");
+                // the brand of config.json's 'messages' section, "Safe Recovery" without one
+                expect(message.Subject).toBe(`Your ${Configuration.instance().messages.brand.name} verification code`);
                 return /\d{6}/.exec(message.Snippet)![0];
             }
             if (Date.now() > deadline) throw new Error(`no verification code reached ${target}`);
