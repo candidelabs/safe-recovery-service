@@ -66,15 +66,8 @@ export async function populateTxGasPricesAndLimits(
     tx.gasLimit = hexValue(scaleBigNumber(gasLimit, 1.25));
   }
   const [_, maxFeePerGas, maxPriorityFeePerGas] = await GasPriceEstimator.instance().estimate(network.chainId, 1.50);
-  let finalMaxFeePerGas: BigNumber;
-  let finalMaxPriorityFeePerGas: BigNumber;
-  if (network.chainId == 100) { // gnosis has some fixed gas prices
-    finalMaxFeePerGas = BigNumber.from("1000000000").mul(3);
-    finalMaxPriorityFeePerGas = BigNumber.from("1000000000").mul(2);
-  }else{
-    finalMaxFeePerGas = maxFeePerGas;
-    finalMaxPriorityFeePerGas = maxPriorityFeePerGas;
-  }
+  let finalMaxFeePerGas = maxFeePerGas;
+  let finalMaxPriorityFeePerGas = maxPriorityFeePerGas;
   // Floor a replacement's fees at +12.5% over the prior attempt (mempool minimum).
   if (minFees) {
     const flooredMaxFeePerGas = scaleBigNumber(minFees.maxFeePerGas, 1.125);
