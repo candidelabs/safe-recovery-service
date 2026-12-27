@@ -7,7 +7,9 @@ import {createHash, randomBytes} from "node:crypto";
 
 // A code is valid for 10 minutes, like the other OTPs.
 export const VERIFICATION_VALIDITY_MS = 10 * 60 * 1000;
-// Wrong codes after which a challenge is dead.
+// Wrong codes after which a challenge is dead. The codes of register, of an alert subscription and of a signature
+// request follow the same rule (auth.service.ts, alerts.service.ts): 6 digits are only as strong as the number of
+// guesses a challenge takes.
 export const VERIFICATION_MAX_TRIES = 5;
 // A request within this time of the latest challenge for the same channel and target gets that challenge back
 // (no new challenge, no new code).
@@ -94,6 +96,15 @@ export function refusedTry(challenge: VerificationChallenge, now: Date): Verific
   if (challenge.verified) return ALREADY_VERIFIED;
   if (challenge.expiresAt <= now) return EXPIRED;
   return TOO_MANY_TRIES;
+}
+
+/**
+ * Whether a challenge, as read, takes no more codes: verified, expired or out of tries. It is what the conditional
+ * update that counts a try checks, so reading it only spares work (a chain call) for a challenge that is dead already;
+ * the update is what decides.
+ */
+export function challengeClosed(challenge: VerificationChallenge, now: Date): boolean {
+  return challenge.verified || challenge.expiresAt <= now || challenge.tries >= VERIFICATION_MAX_TRIES;
 }
 
 // The verifiedTargetToken.
