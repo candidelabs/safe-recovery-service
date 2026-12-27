@@ -9,11 +9,10 @@ import express, {type Express} from "express";
 import helmet from "helmet";
 import compression from "compression";
 import cors from "cors";
-import rateLimit from "express-rate-limit";
 import httpStatus from "http-status";
 import v1Routes from "./routes/v1";
 import {ApiError, delay} from "./utils";
-import {API_KEY_PATH, errorConverter, errorHandler, requestLogger, requireApiKey} from "./middlewares";
+import {API_KEY_PATH, clientRateLimit, errorConverter, errorHandler, requestLogger, requireApiKey} from "./middlewares";
 import {AccountEventTracker} from "./models/events/account-event-tracker";
 import {startSendNotificationsCronJob} from "./services/alerts.service";
 import {releaseOrphanedSponsorships} from "./services/recoveries.service";
@@ -53,16 +52,8 @@ if (configuration.trustProxy > 0){
   app.set('trust proxy', configuration.trustProxy);
 }
 
-// Apply generic rate limit
-app.use(
-  rateLimit({
-    validate: {xForwardedForHeader: false},
-    windowMs: 60 * 1000, // 1 minutes
-    limit: configuration.rateLimit, // Limit each IP to rateLimit per `window`
-    standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
-    legacyHeaders: false, // Disable the `X-RateLimit-*` headers
-  })
-);
+// Apply generic rate limit, per client (src/middlewares/rate-limit.ts)
+app.use(clientRateLimit(configuration.rateLimit));
 
 // v1 api routes. With options.authentication.apiKey they are served under /<apiKey>/v1, and a request whose
 // first path segment is not the key is answered 401; options.authentication.bearerToken is checked by the
