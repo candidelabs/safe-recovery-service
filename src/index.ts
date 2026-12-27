@@ -12,7 +12,7 @@ import cors from "cors";
 import httpStatus from "http-status";
 import v1Routes from "./routes/v1";
 import {ApiError, delay} from "./utils";
-import {API_KEY_PATH, clientRateLimit, errorConverter, errorHandler, requestLogger, requireApiKey} from "./middlewares";
+import {API_KEY_PATH, CODE_ROUTES, clientRateLimit, errorConverter, errorHandler, requestLogger, requireApiKey} from "./middlewares";
 import {AccountEventTracker} from "./models/events/account-event-tracker";
 import {startSendNotificationsCronJob} from "./services/alerts.service";
 import {releaseOrphanedSponsorships} from "./services/recoveries.service";
@@ -57,8 +57,12 @@ app.use(clientRateLimit(configuration.rateLimit));
 
 // v1 api routes. With options.authentication.apiKey they are served under /<apiKey>/v1, and a request whose
 // first path segment is not the key is answered 401; options.authentication.bearerToken is checked by the
-// v1 router.
-const routes = express.Router().use("/v1", v1Routes);
+// v1 router. With options.otpRateLimit the endpoints that send or check a code have a lower limit of their own.
+const routes = express.Router();
+if (configuration.otpRateLimit !== undefined) {
+  routes.use(CODE_ROUTES, clientRateLimit(configuration.otpRateLimit));
+}
+routes.use("/v1", v1Routes);
 const {apiKey} = configuration.authentication;
 if (apiKey !== undefined) {
   app.use(API_KEY_PATH, requireApiKey(apiKey), routes);

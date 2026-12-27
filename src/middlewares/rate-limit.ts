@@ -58,3 +58,15 @@ export const clientRateLimit = (limit: number): RequestHandler => rateLimit({
   legacyHeaders: false, // Disable the `X-RateLimit-*` headers
   keyGenerator: (request: Request) => rateLimitKey(request.ip),
 });
+
+// The endpoints that send a code or check one, relative to the service's routes (each path and what is under it).
+// When options.otpRateLimit is set they get that limit of their own, below the general one: a client has no reason to
+// call them often, and each call either sends a message someone pays for or is a guess at a code.
+export const CODE_ROUTES = [
+  "/v1/auth/register",
+  "/v1/auth/submit",
+  "/v1/auth/verification",
+  "/v1/auth/signature",
+  "/v1/alerts/subscribe",
+  "/v1/alerts/activate",
+];

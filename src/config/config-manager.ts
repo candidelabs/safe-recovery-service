@@ -32,6 +32,8 @@ type Config = {
     // how many reverse proxies are in front of the service (see parseTrustProxy)
     trustProxy?: boolean | number | string | null;
     rateLimit: number | string;
+    // requests per client and minute on the endpoints that send or check a code (see parseOtpRateLimit)
+    otpRateLimit?: number | string | null;
     supportEmail?: string;
     // ISO dates announced with the Deprecation / Sunset headers on requests that name no recovery module
     moduleFallbackDeprecation?: string;
@@ -115,6 +117,8 @@ export class Configuration {
   // the number of reverse proxies trusted in front of the service (0: none), Express's 'trust proxy' hop count
   public trustProxy!: number;
   public rateLimit!: number;
+  // requests per client and minute on the endpoints that send or check a code; undefined: no limit of their own
+  public otpRateLimit?: number;
   public skipFirstAccountSetupAlert!: boolean;
   public suppressAlerts!: boolean;
   public supportEmail?: string;
@@ -254,6 +258,7 @@ export class Configuration {
       );
     }
     this.rateLimit = rateLimit;
+    this.otpRateLimit = parseOtpRateLimit(options.otpRateLimit);
 
     if (options.supportEmail !== undefined) {
       if (typeof options.supportEmail !== "string" || options.supportEmail.trim() === "") {
@@ -625,6 +630,18 @@ export const parseTrustProxy = (value: unknown): number => {
     if (/^\d{1,3}$/.test(text)) return Number(text);
   }
   throw new Error("Options.trustProxy must be true, false or the number of reverse proxies in front of the service.");
+};
+
+// options.otpRateLimit: requests per client and minute on the endpoints that send a code or check one
+// (src/middlewares/rate-limit.ts), on top of options.rateLimit, which counts every request. Omitted, null or '~': those
+// endpoints have no limit of their own (undefined), as before the option existed.
+export const parseOtpRateLimit = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || value === "~") return undefined;
+  const limit = typeof value === "number" || (typeof value === "string" && value.trim() !== "") ? Number(value) : NaN;
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new Error("Options.otpRateLimit must be a positive integer.");
+  }
+  return limit;
 };
 
 // Who may call the service at all, ahead of the SIWE checks of each route: at most one of the two is set.
