@@ -5,6 +5,7 @@ import {MessageRenderer} from "./messages/renderer";
 import {MessageData, MessageTemplateId} from "./messages/types";
 import ky from "ky";
 import {SmtpConfig, WebhookConfig} from "../../utils/interfaces";
+import {newOtp} from "../../utils/otp";
 
 
 export class EmailAlertChannel extends AlertChannel {
@@ -49,9 +50,7 @@ export class EmailAlertChannel extends AlertChannel {
   }
 
   async generateChallenge(seed: string): Promise<[string, string]> {
-    const otp = Array.from(crypto.getRandomValues(new Uint8Array(6)))
-      .map(num => (num % 10).toString())
-      .join("");
+    const otp = newOtp();
     return [otp, ethers.utils.id(seed+otp)];
   }
 

@@ -4,6 +4,7 @@ import {ethers} from "ethers";
 import {MessageRenderer} from "./messages/renderer";
 import {MessageData, MessageTemplateId} from "./messages/types";
 import {TwilioConfig, WebhookConfig} from "../../utils/interfaces";
+import {newOtp} from "../../utils/otp";
 import ky from "ky";
 
 export class SMSAlertChannel extends AlertChannel {
@@ -82,9 +83,7 @@ export class SMSAlertChannel extends AlertChannel {
   }
 
   async generateChallenge(seed: string): Promise<[string, string]> {
-    const otp = Array.from(crypto.getRandomValues(new Uint8Array(6)))
-      .map(num => (num % 10).toString())
-      .join("");
+    const otp = newOtp();
     return [otp, ethers.utils.id(seed+otp)];
   }
 

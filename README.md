@@ -539,7 +539,7 @@ The log lines are `target verification requested` (`challengeId`, `channel`, `re
 
 ## Limits on codes
 
-Every code the service sends has 6 digits and is valid for 10 minutes, so what protects it is the number of guesses it takes. The four kinds of code (registration, alert subscription, signature request, target verification) follow the same rule:
+Every code the service sends has 6 digits, each of the million values as likely as any other, and is valid for 10 minutes, so what protects it is the number of guesses it takes. The four kinds of code (registration, alert subscription, signature request, target verification) follow the same rule:
 
 * A challenge takes 5 wrong codes. After that every submit, the right code included, is answered `403 Too many invalid challenges, request a new code`, and the client starts again (`register`, `subscribe`, `signature/request` or `verification/request`).
 * A submit counts its try with one atomic conditional update before the code is checked, so submits sent at once get no more tries than submits sent one after the other. The try of a right code is taken back, so the stored `tries` are the wrong codes (plus a try while its code is being checked).
