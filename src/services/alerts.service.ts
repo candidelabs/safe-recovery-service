@@ -9,6 +9,7 @@ import * as cron from "node-cron";
 import {SummaryMessageData} from "../utils/interfaces";
 import {MessageStatements, OTP_VALIDITY_MINUTES} from "../utils/constants";
 import {Network} from "../models/network";
+import {INVALID_CHALLENGE, TOO_MANY_TRIES, VERIFICATION_MAX_TRIES} from "../utils/target-verification";
 import {requireVerifiedTarget} from "./verification.service";
 import logger from "../utils/logger";
 
@@ -147,8 +148,22 @@ export const activateSubscription = async (subscriptionId: string, challenge: st
   }
   //
   const currentDate = new Date(Date.now());
-  if (alertSubscription.expiresAt < currentDate){
-    throw new ApiError(httpStatus.FORBIDDEN, `Alert subscription request's challenge has been expired`);
+  // The try is counted before the code is checked, by one conditional update (as in verification.service.ts): each
+  // update is atomic, so however many submits arrive at once, at most VERIFICATION_MAX_TRIES wrong codes are checked
+  // per subscription.
+  const counted = await prisma.alertSubscription.updateMany({
+    data: {tries: {increment: 1}},
+    where: {id: alertSubscription.id, active: false, expiresAt: {gt: currentDate}, tries: {lt: VERIFICATION_MAX_TRIES}}
+  });
+  if (counted.count === 0) {
+    const current = await prisma.alertSubscription.findUnique({where: {id: alertSubscription.id}}) ?? alertSubscription;
+    if (current.active){
+      throw new ApiError(httpStatus.BAD_REQUEST, `Alert subscription already active`);
+    }
+    if (current.expiresAt <= currentDate){
+      throw new ApiError(httpStatus.FORBIDDEN, `Alert subscription request's challenge has been expired`);
+    }
+    throw new ApiError(TOO_MANY_TRIES.status, TOO_MANY_TRIES.message);
   }
   //
   const validChallenge = await alertChannel.verifyChallenge(
@@ -157,17 +172,22 @@ export const activateSubscription = async (subscriptionId: string, challenge: st
     alertSubscription.account.toLowerCase() + alertSubscription.owner.toLowerCase()
   );
   if (!validChallenge){
+    // the try stays counted
+    throw new ApiError(INVALID_CHALLENGE.status, INVALID_CHALLENGE.message);
+  }
+  // Only the submit that turns `active` from false to true goes on, so the right code twice at once activates the
+  // subscription once. The try counted for the right code is taken back, so tries count wrong codes.
+  const activated = await prisma.alertSubscription.updateMany({
+    data: {active: true, verified: true, verifiedAt: currentDate, tries: {decrement: 1}},
+    where: {id: alertSubscription.id, active: false}
+  });
+  if (activated.count === 0) {
     await prisma.alertSubscription.update({
-      data: {tries: {increment: 1}},
+      data: {tries: {decrement: 1}},
       where: {id: alertSubscription.id}
     });
-    throw new ApiError(httpStatus.FORBIDDEN, `Invalid challenge`);
+    throw new ApiError(httpStatus.BAD_REQUEST, `Alert subscription already active`);
   }
-  //
-  await prisma.alertSubscription.update({
-    data: {active: true, verified: true, verifiedAt: currentDate},
-    where: {id: alertSubscription.id}
-  });
   AccountEventTracker.instance().addSubscription(
     alertSubscription.account,
     alertSubscription.id,

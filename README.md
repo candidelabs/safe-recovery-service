@@ -49,7 +49,9 @@ This configuration file is used to set up and customize the service. It consists
 * `env`: The environment in which the service is running. Can be `"production"`, `"development"` or `"development:indexer"`. The indexer only runs in `"production"` and `"development:indexer"`; in any other environment it is paused on every network (no RPC polling, no event storage, no `IndexerData` writes). `"development:indexer"` otherwise behaves exactly like `"development"`. (required)
 * `port`: The port number where the server will run. (required)
 * `indexerAlert`: Specifies the alert id to use for the alert system. (required)
-* `trustProxy`: Specifies whether the app is sitting behind a proxy and trusts this proxy. (optional, default: true)
+* `trustProxy`: How many reverse proxies stand between the clients and the service: `false` or `0` for none, `true` or `1` for one, or a higher number (also as a string). The rate limits tell clients apart by their address, which is read that many entries from the right of `X-Forwarded-For`, and from the connection itself when no proxy is trusted. Set the real number: a proxy that is trusted but not there lets a client write its own address in the header, and so get a new rate limit with every request; a proxy that is there but not trusted makes all clients share its address, and one rate limit. (optional, default: no proxy trusted. It used to default to one proxy, so the service warns at boot, `options.trustProxy not set, no proxy is trusted`, until it is set)
+* `rateLimit`: Requests per client and minute, over all endpoints (429 above it). A client is an IPv4 address or the /64 of an IPv6 address. The counters are kept in the process, so each replica counts its own. (required)
+* `otpRateLimit`: Requests per client and minute on the endpoints that send a code or check one, counted together and on top of `rateLimit`: `/v1/auth/register`, `/v1/auth/submit`, `/v1/auth/verification/*`, `/v1/auth/signature/*`, `/v1/alerts/subscribe` and `/v1/alerts/activate`. A positive integer; omitted or `~`: they have no limit of their own. See [Limits on codes](#limits-on-codes). (optional)
 * `skipFirstAccountSetupAlert`: When set to `true`, suppresses the first alert for `GuardianAdded` or `ChangedThreshold` events if the account has no previously indexed events on the current chain. This avoids noisy alerts during initial account setup. (optional, default: `false`)
 * `sentryDSN`: Optional field for [sentry](sentry.io) logging purposes. (optional)
 * `moduleFallbackDeprecation`: ISO 8601 date (e.g. `"2026-11-15"`) since which a request that names no recovery module is deprecated. Once set, such requests are answered with a `Deprecation` header ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745)). (optional)
@@ -531,9 +533,43 @@ The token is never accepted by the recovery endpoints: `POST /v1/auth/signature/
 
 The log lines are `target verification requested` (`challengeId`, `channel`, `reused`, and `limit`: `locked` or `capped` when nothing was sent), `target verification completed` and `target verification refused` (`challengeId`, `channel`, `statusCode` for a refusal), `verified target token refused` (`use`: `lookup`, `register`, `subscribe` or `deploy`, `reason`: `unknown`, `expired` or `mismatch`, `verificationId` when the token was found), `account lookup completed` (`verificationId`, `channel`, `accountCount`), `auth registration created` (`registrationId`, `account`, `chainId`, `channel`, `verification`: `token` or `otp`, and for a token `verificationId` and `accountDeployed`; written by `POST /v1/auth/submit` too) and `alert subscription created` (with `active: true`, `verification: "token"` and `verificationId` for a token). The target, the code, the token, its hash and the accounts found are never logged.
 
-**Operators: sending a code to any target costs money.** `POST /v1/auth/verification/request` needs no signature, so one request makes the service send a message. Each target gets at most 10 codes a day, but rotating targets is only bounded by `options.rateLimit` (per IP, over all routes), as it already is for `register` and `subscribe`. For SMS this is the pattern of SMS pumping. Restrict the destination countries at the SMS provider (Twilio's geo permissions), turn on its fraud protection and usage alerts, set `options.rateLimit` with this endpoint in mind, limit requests per client at whatever fronts the service, and set `options.authentication` when only a backend should call the service. Behind a backend every request comes from the same IP, so the per-IP limit does not limit an end user there. For email, use a provider that handles bounces: codes sent to addresses that never asked for one hurt the sender's reputation.
+**Operators: sending a code to any target costs money.** `POST /v1/auth/verification/request` needs no signature, so one request makes the service send a message. Each target gets at most 10 codes a day, but rotating targets is only bounded by `options.rateLimit` (per client, over all routes) and by `options.otpRateLimit` when it is set (per client, over the endpoints that send or check a code), as it already is for `register` and `subscribe`. For SMS this is the pattern of SMS pumping. Restrict the destination countries at the SMS provider (Twilio's geo permissions), turn on its fraud protection and usage alerts, set `options.otpRateLimit` (or `options.rateLimit`) with this endpoint in mind, limit requests per client at whatever fronts the service, and set `options.authentication` when only a backend should call the service. Behind a backend every request comes from the same IP, so the per-IP limit does not limit an end user there. For email, use a provider that handles bounces: codes sent to addresses that never asked for one hurt the sender's reputation.
 
 **Migrating a deployment:** apply the database migrations (`bunx prisma migrate deploy`): they add the `TargetVerification` table and an index on `AuthRegistration (channel, target)`.
+
+## Limits on codes
+
+Every code the service sends has 6 digits, each of the million values as likely as any other, and is valid for 10 minutes, so what protects it is the number of guesses it takes. The four kinds of code (registration, alert subscription, signature request, target verification) follow the same rule:
+
+* A challenge takes 5 wrong codes. After that every submit, the right code included, is answered `403 Too many invalid challenges, request a new code`, and the client starts again (`register`, `subscribe`, `signature/request` or `verification/request`).
+* A submit counts its try with one atomic conditional update before the code is checked, so submits sent at once get no more tries than submits sent one after the other. The try of a right code is taken back, so the stored `tries` are the wrong codes (plus a try while its code is being checked).
+
+| Endpoint | Wrong code | 5 wrong codes | Expired | Used |
+| --- | --- | --- | --- | --- |
+| `POST /v1/auth/submit` | 403 `Invalid challenge` | 403 `Too many invalid challenges, request a new code` | 403 `challengeId has been expired` | answered again with the registration until it expires |
+| `POST /v1/alerts/activate` | 403 `Invalid challenge` | 403 `Too many invalid challenges, request a new code` | 403 `Alert subscription request's challenge has been expired` | 400 `Alert subscription already active` |
+| `POST /v1/auth/signature/submit` | 403 `Invalid challenge` | 403 `Too many invalid challenges, request a new code` | 403 `challengeId has been expired` | 400 `challengeId already verified` |
+| `POST /v1/auth/verification/submit` | see [above](#post-v1authverificationsubmit) | | | |
+
+`POST /v1/auth/signature/submit` refuses a challenge that is used, expired or out of tries before it reads the chain, and counts the try after that read, so a failing node uses up no try. Its refusals are logged with the account: `signature challenge refused` (`requestId`, `challengeId`, `account`, `chainId`, `channel`, `statusCode`) and, at `warn`, `signature challenge out of tries`. Neither the code nor the target is logged.
+
+### Signature requests
+
+`POST /v1/auth/signature/request` carries no signature, since the owner's key may be lost: anyone who knows an account can call it, and each call sends a code to every target registered for the account. It is therefore limited per account and chain:
+
+| Status | `details.reason` | Message | When |
+| --- | --- | --- | --- |
+| 429 | `signature-request-cooldown` | `A signature was just requested for this account, try again in a minute` | a request was made for the account on this chain less than a minute ago |
+| 429 | `signature-request-limit` | `Too many signature requests for this account, try again later` | 5 requests were made for it within 24 hours |
+| 503 | | `The signature request could not be made right now, try again` | the request could not be admitted in time (database busy) |
+
+Both 429 answers carry `details.retryAfterSeconds`, and are logged as `signature request refused` (`warn`; `account`, `chainId`, `limit`: `cooldown` or `limit`, `retryAfterSeconds`). A refused request creates nothing and sends no code, and one that fails its other checks (no registration, the module's checks, the guardian not set) does not count. Requests are admitted one after the other per account and chain, under a Postgres advisory lock, so requests sent at once, to any number of replicas, cannot pass the limits together.
+
+With one registered channel this leaves 25 guesses a day at an account's codes, out of 1,000,000; with two channels both codes of one request have to be guessed. Clients should show the 429 as "try again in a minute" or "try again later" (`details.retryAfterSeconds`), and treat `Too many invalid challenges, request a new code` as the end of that request.
+
+**The limits are per account, not per caller**, because the caller proves nothing before the code. Someone who keeps requesting signatures for an account therefore delays its owner's own request, for as long as they keep at it; the owner receives every code that is sent, and a challenge already issued keeps its own tries, whatever is done with other requests. This is the price of a recovery that needs no key: without the cap, the same caller could try codes until one fits.
+
+**Operators:** look for `signature challenge out of tries` and `signature request refused` lines, which name the account. Set `options.trustProxy` to the real number of proxies and consider `options.otpRateLimit` (for example 10), so that one client cannot spread requests over many accounts or targets at the rate of the general limit.
 
 ## Account metadata
 

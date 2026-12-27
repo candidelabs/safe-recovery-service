@@ -1,6 +1,6 @@
 import httpStatus from "http-status";
 import {BigNumber} from "ethers";
-import {Prisma} from "@prisma/client";
+import {AuthSignatureRequest, Prisma} from "@prisma/client";
 import {ApiError, isErc6492Signature, SimulatedCall, validateSIWEMessage,} from "../utils";
 import {prisma} from "../config/prisma-client";
 import {Configuration} from "../config/config-manager";
@@ -17,6 +17,22 @@ import {
   storedAccountMetadata,
 } from "../utils/account-metadata";
 import {guardianSetupReads, resolveInitData} from "../utils/account-init-data";
+import {
+  EXPIRED,
+  INVALID_CHALLENGE,
+  TOO_MANY_TRIES,
+  VERIFICATION_MAX_TRIES,
+  VerificationRejection,
+  challengeClosed,
+  refusedTry,
+} from "../utils/target-verification";
+import {
+  SIGNATURE_REQUEST_MAX_PER_WINDOW,
+  SignatureRequestRefusal,
+  signatureRequestLockKey,
+  signatureRequestRefusal,
+  signatureRequestWindowStart,
+} from "../utils/signature-request-limits";
 import {checkRecoveryModule} from "./recovery-modules.service";
 import {requireVerifiedTarget} from "./verification.service";
 import logger from "../utils/logger";
@@ -83,6 +99,10 @@ const metadataLogFields = (metadata?: AccountMetadata) => metadata === undefined
 
 // The address of the network's guardian, which a registration is bound to (and a sponsored deployment checks for).
 export const registrationGuardian = (network: Network) => Signers.instance().getSigner(network.guardian!)!.signer();
+
+// A code that is refused: wrong, expired, or sent to a challenge that takes no more codes (the rules and the answers
+// are those of src/utils/target-verification.ts).
+const challengeRefused = (rejection: VerificationRejection) => new ApiError(rejection.status, rejection.message);
 
 // The registration that /submit (after its code) and register (with a verifiedTargetToken) create. Both then log it and
 // write the account's metadata when some was sent (left out, the stored one is kept) or init data is kept (the reserved
@@ -251,10 +271,22 @@ export const submitRegistrationChallenge = async (challengeId: string, challenge
   if (!alertChannel){
     throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, `Channel '${registrationRequest.channel}' no longer exists, please contact support`);
   }
+  // read before the try is counted, so that a signer that fails uses up no try, and before the claim below, so that
+  // only the lookup and the insert stand between the claim and the registration
+  const guardian = await registrationGuardian(network);
   //
   const currentDate = new Date(Date.now());
-  if (registrationRequest.expiresAt < currentDate){
-    throw new ApiError(httpStatus.FORBIDDEN, `challengeId has been expired`);
+  // The try is counted before the code is checked, by one conditional update (as in verification.service.ts): each
+  // update is atomic, so however many submits arrive at once, at most VERIFICATION_MAX_TRIES wrong codes are checked
+  // per challenge. `verified` is not part of the condition: a verified challenge takes its code again until it
+  // expires (the same code sent again after a failed response).
+  const counted = await prisma.authRegistrationRequest.updateMany({
+    data: {tries: {increment: 1}},
+    where: {id: registrationRequest.id, expiresAt: {gt: currentDate}, tries: {lt: VERIFICATION_MAX_TRIES}}
+  });
+  if (counted.count === 0) {
+    const current = await prisma.authRegistrationRequest.findUnique({where: {id: registrationRequest.id}});
+    throw challengeRefused((current ?? registrationRequest).expiresAt <= currentDate ? EXPIRED : TOO_MANY_TRIES);
   }
   //
   const validChallenge = await alertChannel.verifyChallenge(
@@ -263,20 +295,23 @@ export const submitRegistrationChallenge = async (challengeId: string, challenge
     registrationRequest.account.toLowerCase()
   );
   if (!validChallenge){
-    await prisma.authRegistrationRequest.update({
-      data: {tries: {increment: 1}},
-      where: {id: registrationRequest.id}
-    });
-    throw new ApiError(httpStatus.FORBIDDEN, `Invalid challenge`);
+    // the try stays counted
+    throw challengeRefused(INVALID_CHALLENGE);
   }
-  // read before the claim below, so that only the lookup and the insert stand between the claim and the registration
-  const guardian = await registrationGuardian(network);
   // Only the submit that turns `verified` from false to true creates the registration (a conditional updateMany, as in
   // verification.service.ts): two submits at once, or the same code sent again after a failed response, never make two.
+  // The try counted for the right code is taken back, with the claim or on its own, so tries count wrong codes (plus
+  // a try while its code is being checked).
   const {count: firstSubmit} = await prisma.authRegistrationRequest.updateMany({
-    data: {verified: true, verifiedAt: currentDate},
+    data: {verified: true, verifiedAt: currentDate, tries: {decrement: 1}},
     where: {id: registrationRequest.id, verified: false}
   });
+  if (firstSubmit === 0) {
+    await prisma.authRegistrationRequest.update({
+      data: {tries: {decrement: 1}},
+      where: {id: registrationRequest.id}
+    });
+  }
   // The account's registration of this target on the chain, when there is one already: the one this challenge created
   // (its code sent again), or one made meanwhile through another challenge or a verifiedTargetToken (only register
   // checks for a registration, before the code is sent). It is answered, and no second one is created.
@@ -461,6 +496,62 @@ export const listAccounts = async (verifiedTargetToken: string): Promise<LookupA
   return accounts;
 };
 
+// The limits on signature requests hold under parallel requests because the read that admits a request and the row it
+// creates are made in one transaction holding a Postgres advisory lock (this class, a key of the account and chain, as
+// the sponsored deployment does per chain). The lock is held for one read and one write; the chain checks run before
+// it. The transaction is pinned to READ COMMITTED, whatever the database's default: each statement after the lock must
+// see what the previous holder committed. Under REPEATABLE READ or SERIALIZABLE the snapshot is taken by the first
+// statement, the lock itself, before the lock is granted, so the read misses the previous holder's request and the
+// limits fail.
+const SIGNATURE_REQUEST_LOCK_CLASS = 0x53494752;
+const SIGNATURE_REQUEST_TRANSACTION = {maxWait: 5_000, timeout: 10_000, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted};
+
+// Whether the limits refuse a new signature request for the account on the chain at `now`, from its latest requests.
+const signatureRequestRefusalAt = async (db: Prisma.TransactionClient, account: string, chainId: number, now: Date) => {
+  const latest = await db.authSignatureRequest.findMany({
+    where: {account, chainId, createdAt: {gte: signatureRequestWindowStart(now)}},
+    orderBy: {createdAt: "desc"},
+    take: SIGNATURE_REQUEST_MAX_PER_WINDOW,
+    select: {createdAt: true},
+  });
+  return signatureRequestRefusal(latest.map(({createdAt}) => createdAt), now);
+};
+
+const signatureRequestRefused = (account: string, chainId: number, {limit, retryAfterSeconds}: SignatureRequestRefusal) => {
+  log.warn(
+    { account, chainId, limit, retryAfterSeconds, statusCode: httpStatus.TOO_MANY_REQUESTS },
+    "signature request refused"
+  );
+  return new ApiError(
+    httpStatus.TOO_MANY_REQUESTS,
+    limit === "cooldown"
+      ? `A signature was just requested for this account, try again in a minute`
+      : `Too many signature requests for this account, try again later`,
+    true,
+    "",
+    {reason: `signature-request-${limit}`, retryAfterSeconds},
+  );
+};
+
+// A code refused for a signature request: logged with the account, since wrong codes on a recovery are what an
+// operator looks for (the code and the target are never logged).
+const signatureChallengeRefused = (
+  request: {id: string, account: string, chainId: number},
+  challenge: {id: string, channel: string},
+  rejection: VerificationRejection,
+) => {
+  const fields = {
+    requestId: request.id, challengeId: challenge.id, account: request.account, chainId: request.chainId,
+    channel: challenge.channel, statusCode: rejection.status,
+  };
+  if (rejection === TOO_MANY_TRIES) {
+    log.warn(fields, "signature challenge out of tries");
+  } else {
+    log.info(fields, "signature challenge refused");
+  }
+  return challengeRefused(rejection);
+};
+
 export const requestSignature = async (
   account: string,
   newOwners: string[],
@@ -486,6 +577,12 @@ export const requestSignature = async (
   if (accountRegistrations.length == 0){
     throw new ApiError(httpStatus.BAD_REQUEST, `No registrations found for this account on this chainId`);
   }
+  // An early look at the limits (src/utils/signature-request-limits.ts), which only spares the chain calls below for an
+  // account that is over them; the count that admits a request is made under the account's lock, further down.
+  const refusedEarly = await signatureRequestRefusalAt(prisma, account, chainId, new Date());
+  if (refusedEarly) {
+    throw signatureRequestRefused(account, chainId, refusedEarly);
+  }
   const guardians = await checkRecoveryModule(network, recoveryModule, account, newOwners);
   if (!guardians.includes(guardianAddress)){
     throw new ApiError(httpStatus.BAD_REQUEST, `This account has not set '${guardianAddress}' as a guardian`);
@@ -493,17 +590,43 @@ export const requestSignature = async (
   const recoveryNonce: BigNumber = await recoveryModule.contract.nonce(account);
   //
   const requiredVerifications = Math.floor(accountRegistrations.length/2)+1;
-  const authSignatureRequest = await prisma.authSignatureRequest.create({
-    data: {
-      account,
-      newOwners,
-      newThreshold,
-      chainId,
-      nonce: recoveryNonce.toBigInt(),
-      requiredVerifications,
-      moduleAddress: recoveryModule.address,
+  // The request is admitted and created in one transaction holding the account's advisory lock, so parallel requests
+  // for an account, in any number of processes on the database, cannot all pass the limits: each sees the ones
+  // admitted before it. A request refused there writes nothing, and no code is made or sent for it.
+  let admission: {request: AuthSignatureRequest} | {refusal: SignatureRequestRefusal};
+  try {
+    admission = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(${SIGNATURE_REQUEST_LOCK_CLASS}::integer, ${signatureRequestLockKey(account, chainId)}::integer)`;
+      // the time the limits are counted at is the request's own, so the next holder of the lock counts it
+      const createdAt = new Date();
+      const refusal = await signatureRequestRefusalAt(tx, account, chainId, createdAt);
+      if (refusal) return {refusal};
+      const request = await tx.authSignatureRequest.create({
+        data: {
+          account,
+          newOwners,
+          newThreshold,
+          chainId,
+          nonce: recoveryNonce.toBigInt(),
+          requiredVerifications,
+          moduleAddress: recoveryModule.address,
+          createdAt,
+        }
+      });
+      return {request};
+    }, SIGNATURE_REQUEST_TRANSACTION);
+  } catch (error) {
+    // the lock or a connection was not had in time
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2028") {
+      log.warn({ account, chainId, err: error }, "signature request not admitted in time");
+      throw new ApiError(httpStatus.SERVICE_UNAVAILABLE, `The signature request could not be made right now, try again`);
     }
-  });
+    throw error;
+  }
+  if ("refusal" in admission) {
+    throw signatureRequestRefused(account, chainId, admission.refusal);
+  }
+  const authSignatureRequest = admission.request;
   const auths: {challengeId: string, channel: string, target: string}[] = [];
   let deleteRequest: [boolean, string] = [false, ""];
   for (const registration of accountRegistrations){
@@ -558,15 +681,6 @@ export const submitSignatureRequestChallenge = async (requestId: string, challen
   if (!network.guardian){
     throw new ApiError(httpStatus.BAD_REQUEST, `Recovery Guardian is not enabled on this network`);
   }
-  // The module saved on the request: a signature for another module would look valid but never verify on chain.
-  const recoveryModule = network.requireRequestModule(signatureRequest.moduleAddress);
-  const signer = Signers.instance().getSigner(network.guardian)!;
-  const guardianAddress = (await signer.signer()).toLowerCase();
-  const isGuardianEnabled = await recoveryModule.contract.isGuardian(signatureRequest.account, guardianAddress);
-  if (!isGuardianEnabled){
-    throw new ApiError(httpStatus.BAD_REQUEST, `This account has not set '${guardianAddress}' as a guardian`);
-  }
-  //
   const challengeRequest = await prisma.signatureRequestVerification.findFirst({
     where: {
       id: {equals: challengeId},
@@ -576,18 +690,36 @@ export const submitSignatureRequestChallenge = async (requestId: string, challen
   if (!challengeRequest){
     throw new ApiError(httpStatus.NOT_FOUND, `challengeId not found for this requestId`);
   }
-  if (challengeRequest.verified){
-    throw new ApiError(httpStatus.BAD_REQUEST, `challengeId already verified`);
-  }
   //
   const alertChannel = Alerts.instance().getAlertChannel(network.alert ?? "", challengeRequest.channel);
   if (!alertChannel){
     throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, `Channel '${challengeRequest.channel}' no longer exists, please contact support`);
   }
-  //
+  // A challenge that takes no more codes (verified, expired, out of tries) is refused here, before the chain call
+  // below: submits to a dead challenge cost one read. The conditional update further down is what decides.
+  const readAt = new Date();
+  if (challengeClosed(challengeRequest, readAt)){
+    throw signatureChallengeRefused(signatureRequest, challengeRequest, refusedTry(challengeRequest, readAt));
+  }
+  // The module saved on the request: a signature for another module would look valid but never verify on chain.
+  const recoveryModule = network.requireRequestModule(signatureRequest.moduleAddress);
+  const signer = Signers.instance().getSigner(network.guardian)!;
+  const guardianAddress = (await signer.signer()).toLowerCase();
+  const isGuardianEnabled = await recoveryModule.contract.isGuardian(signatureRequest.account, guardianAddress);
+  if (!isGuardianEnabled){
+    throw new ApiError(httpStatus.BAD_REQUEST, `This account has not set '${guardianAddress}' as a guardian`);
+  }
+  // The try is counted before the code is checked, by one conditional update (as in verification.service.ts), and
+  // after the chain call, so that a failing node uses up no try. Each update is atomic: however many submits arrive
+  // at once, at most VERIFICATION_MAX_TRIES wrong codes are checked per challenge, which is what 6 digits rely on.
   const currentDate = new Date(Date.now());
-  if (challengeRequest.expiresAt < currentDate){
-    throw new ApiError(httpStatus.FORBIDDEN, `challengeId has been expired`);
+  const counted = await prisma.signatureRequestVerification.updateMany({
+    data: {tries: {increment: 1}},
+    where: {id: challengeRequest.id, verified: false, expiresAt: {gt: currentDate}, tries: {lt: VERIFICATION_MAX_TRIES}}
+  });
+  if (counted.count === 0) {
+    const current = await prisma.signatureRequestVerification.findUnique({where: {id: challengeRequest.id}});
+    throw signatureChallengeRefused(signatureRequest, challengeRequest, refusedTry(current ?? challengeRequest, currentDate));
   }
   //
   const validChallenge = await alertChannel.verifyChallenge(
@@ -596,17 +728,22 @@ export const submitSignatureRequestChallenge = async (requestId: string, challen
     signatureRequest.account.toLowerCase()
   );
   if (!validChallenge){
+    // the try stays counted
+    throw signatureChallengeRefused(signatureRequest, challengeRequest, INVALID_CHALLENGE);
+  }
+  // The try counted for the right code is taken back with the update that marks the challenge verified, so tries count
+  // wrong codes (plus a try while its code is being checked). A right code that finds the challenge verified meanwhile
+  // (the same code twice at once) takes its try back on its own and goes on: both are answered.
+  const {count: firstSubmit} = await prisma.signatureRequestVerification.updateMany({
+    data: {verified: true, verifiedAt: currentDate, tries: {decrement: 1}},
+    where: {id: challengeRequest.id, verified: false}
+  });
+  if (firstSubmit === 0) {
     await prisma.signatureRequestVerification.update({
-      data: {tries: {increment: 1}},
+      data: {tries: {decrement: 1}},
       where: {id: challengeRequest.id}
     });
-    throw new ApiError(httpStatus.FORBIDDEN, `Invalid challenge`);
   }
-  //
-  await prisma.signatureRequestVerification.update({
-    data: {verified: true, verifiedAt: currentDate},
-    where: {id: challengeId}
-  });
   //
   const challenges  = await prisma.signatureRequestVerification.findMany({
     where: {
