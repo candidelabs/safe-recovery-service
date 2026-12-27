@@ -46,8 +46,11 @@ app.use(compression());
 // enable cors
 app.use(cors());
 
-if (configuration.trustProxy){
-  app.set('trust proxy', 1);
+// The client's address is the connection's, unless reverse proxies are trusted: then it is the entry of
+// X-Forwarded-For that many hops from the right (options.trustProxy). A proxy trusted that is not there lets a client
+// write its own address, and with it its own rate limit.
+if (configuration.trustProxy > 0){
+  app.set('trust proxy', configuration.trustProxy);
 }
 
 // Apply generic rate limit
