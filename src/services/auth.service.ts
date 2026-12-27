@@ -1,6 +1,6 @@
 import httpStatus from "http-status";
 import {BigNumber} from "ethers";
-import {Prisma} from "@prisma/client";
+import {AuthSignatureRequest, Prisma} from "@prisma/client";
 import {ApiError, isErc6492Signature, SimulatedCall, validateSIWEMessage,} from "../utils";
 import {prisma} from "../config/prisma-client";
 import {Configuration} from "../config/config-manager";
@@ -26,6 +26,13 @@ import {
   challengeClosed,
   refusedTry,
 } from "../utils/target-verification";
+import {
+  SIGNATURE_REQUEST_MAX_PER_WINDOW,
+  SignatureRequestRefusal,
+  signatureRequestLockKey,
+  signatureRequestRefusal,
+  signatureRequestWindowStart,
+} from "../utils/signature-request-limits";
 import {checkRecoveryModule} from "./recovery-modules.service";
 import {requireVerifiedTarget} from "./verification.service";
 import logger from "../utils/logger";
@@ -489,6 +496,43 @@ export const listAccounts = async (verifiedTargetToken: string): Promise<LookupA
   return accounts;
 };
 
+// The limits on signature requests hold under parallel requests because the read that admits a request and the row it
+// creates are made in one transaction holding a Postgres advisory lock (this class, a key of the account and chain, as
+// the sponsored deployment does per chain). The lock is held for one read and one write; the chain checks run before
+// it. The transaction is pinned to READ COMMITTED, whatever the database's default: each statement after the lock must
+// see what the previous holder committed. Under REPEATABLE READ or SERIALIZABLE the snapshot is taken by the first
+// statement, the lock itself, before the lock is granted, so the read misses the previous holder's request and the
+// limits fail.
+const SIGNATURE_REQUEST_LOCK_CLASS = 0x53494752;
+const SIGNATURE_REQUEST_TRANSACTION = {maxWait: 5_000, timeout: 10_000, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted};
+
+// Whether the limits refuse a new signature request for the account on the chain at `now`, from its latest requests.
+const signatureRequestRefusalAt = async (db: Prisma.TransactionClient, account: string, chainId: number, now: Date) => {
+  const latest = await db.authSignatureRequest.findMany({
+    where: {account, chainId, createdAt: {gte: signatureRequestWindowStart(now)}},
+    orderBy: {createdAt: "desc"},
+    take: SIGNATURE_REQUEST_MAX_PER_WINDOW,
+    select: {createdAt: true},
+  });
+  return signatureRequestRefusal(latest.map(({createdAt}) => createdAt), now);
+};
+
+const signatureRequestRefused = (account: string, chainId: number, {limit, retryAfterSeconds}: SignatureRequestRefusal) => {
+  log.warn(
+    { account, chainId, limit, retryAfterSeconds, statusCode: httpStatus.TOO_MANY_REQUESTS },
+    "signature request refused"
+  );
+  return new ApiError(
+    httpStatus.TOO_MANY_REQUESTS,
+    limit === "cooldown"
+      ? `A signature was just requested for this account, try again in a minute`
+      : `Too many signature requests for this account, try again later`,
+    true,
+    "",
+    {reason: `signature-request-${limit}`, retryAfterSeconds},
+  );
+};
+
 // A code refused for a signature request: logged with the account, since wrong codes on a recovery are what an
 // operator looks for (the code and the target are never logged).
 const signatureChallengeRefused = (
@@ -533,6 +577,12 @@ export const requestSignature = async (
   if (accountRegistrations.length == 0){
     throw new ApiError(httpStatus.BAD_REQUEST, `No registrations found for this account on this chainId`);
   }
+  // An early look at the limits (src/utils/signature-request-limits.ts), which only spares the chain calls below for an
+  // account that is over them; the count that admits a request is made under the account's lock, further down.
+  const refusedEarly = await signatureRequestRefusalAt(prisma, account, chainId, new Date());
+  if (refusedEarly) {
+    throw signatureRequestRefused(account, chainId, refusedEarly);
+  }
   const guardians = await checkRecoveryModule(network, recoveryModule, account, newOwners);
   if (!guardians.includes(guardianAddress)){
     throw new ApiError(httpStatus.BAD_REQUEST, `This account has not set '${guardianAddress}' as a guardian`);
@@ -540,17 +590,43 @@ export const requestSignature = async (
   const recoveryNonce: BigNumber = await recoveryModule.contract.nonce(account);
   //
   const requiredVerifications = Math.floor(accountRegistrations.length/2)+1;
-  const authSignatureRequest = await prisma.authSignatureRequest.create({
-    data: {
-      account,
-      newOwners,
-      newThreshold,
-      chainId,
-      nonce: recoveryNonce.toBigInt(),
-      requiredVerifications,
-      moduleAddress: recoveryModule.address,
+  // The request is admitted and created in one transaction holding the account's advisory lock, so parallel requests
+  // for an account, in any number of processes on the database, cannot all pass the limits: each sees the ones
+  // admitted before it. A request refused there writes nothing, and no code is made or sent for it.
+  let admission: {request: AuthSignatureRequest} | {refusal: SignatureRequestRefusal};
+  try {
+    admission = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(${SIGNATURE_REQUEST_LOCK_CLASS}::integer, ${signatureRequestLockKey(account, chainId)}::integer)`;
+      // the time the limits are counted at is the request's own, so the next holder of the lock counts it
+      const createdAt = new Date();
+      const refusal = await signatureRequestRefusalAt(tx, account, chainId, createdAt);
+      if (refusal) return {refusal};
+      const request = await tx.authSignatureRequest.create({
+        data: {
+          account,
+          newOwners,
+          newThreshold,
+          chainId,
+          nonce: recoveryNonce.toBigInt(),
+          requiredVerifications,
+          moduleAddress: recoveryModule.address,
+          createdAt,
+        }
+      });
+      return {request};
+    }, SIGNATURE_REQUEST_TRANSACTION);
+  } catch (error) {
+    // the lock or a connection was not had in time
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2028") {
+      log.warn({ account, chainId, err: error }, "signature request not admitted in time");
+      throw new ApiError(httpStatus.SERVICE_UNAVAILABLE, `The signature request could not be made right now, try again`);
     }
-  });
+    throw error;
+  }
+  if ("refusal" in admission) {
+    throw signatureRequestRefused(account, chainId, admission.refusal);
+  }
+  const authSignatureRequest = admission.request;
   const auths: {challengeId: string, channel: string, target: string}[] = [];
   let deleteRequest: [boolean, string] = [false, ""];
   for (const registration of accountRegistrations){
