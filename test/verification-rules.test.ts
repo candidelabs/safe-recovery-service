@@ -1,7 +1,7 @@
 import {ethers} from "ethers";
 import {SiweMessage} from "siwe";
 import {Prisma} from "@prisma/client";
-import {Network} from "../src/models/network";
+import {ModuleSelection, Network} from "../src/models/network";
 import {Alerts} from "../src/models/alert/alerts";
 import {AlertChannel} from "../src/models/alert/alert-channel";
 import {EmailAlertChannel} from "../src/models/alert/email-alert-channel";
@@ -25,9 +25,11 @@ import {
     EXPIRED,
     TOO_MANY_TRIES,
     VERIFICATION_COOLDOWN_MS,
+    VERIFICATION_MAX_TRIES,
     VERIFICATION_TARGET_MAX_CODES,
     VERIFICATION_TARGET_WINDOW_MS,
     VERIFIED_TARGET_TOKEN_VALIDITY_MS,
+    challengeClosed,
     hashVerifiedTargetToken,
     newVerifiedTargetToken,
     refusedTry,
@@ -39,16 +41,25 @@ import {
     verificationChallengeSeed,
     withinCooldown,
 } from "../src/utils/target-verification";
+import {
+    SIGNATURE_REQUEST_COOLDOWN_MS,
+    SIGNATURE_REQUEST_MAX_PER_WINDOW,
+    SIGNATURE_REQUEST_WINDOW_MS,
+    signatureRequestLockKey,
+    signatureRequestRefusal,
+} from "../src/utils/signature-request-limits";
 import {requestVerification, submitVerification} from "../src/services/verification.service";
 import {
     createRegistration,
     deleteRegistration,
     fetchRegistrations,
     listAccounts,
+    requestSignature,
     setAccountMetadata,
     submitRegistrationChallenge,
+    submitSignatureRequestChallenge,
 } from "../src/services/auth.service";
-import {createSubscription} from "../src/services/alerts.service";
+import {activateSubscription, createSubscription} from "../src/services/alerts.service";
 
 // Verifying an email address or phone number (POST /v1/auth/verification/request and /submit) and using the token
 // (POST /v1/auth/accounts, /v1/auth/register, /v1/alerts/subscribe) without a database: the rules in
@@ -56,11 +67,19 @@ import {createSubscription} from "../src/services/alerts.service";
 // Also the account metadata stored with a registration or by POST /v1/auth/metadata and returned by the lookup and
 // GET /v1/auth/registrations (test/account-metadata.test.ts has its rules). The SIWE checks and the owner check are mocked
 // (test/verification.test.ts signs for real on Postgres and Mailpit, test/alerts.test.ts subscribes on a chain).
+// And the limits on the other codes: the tries of a registration, an alert subscription and a signature request's
+// challenges, and the requests an account gets (src/utils/signature-request-limits.ts), with the module's chain reads
+// faked.
 
 // In-memory tables for the queries the services make (plain values, equals, in, gt/gte/lt; increment and
-// decrement of a number; Prisma.DbNull stored as null). Each call runs to completion before the next, like one SQL statement, so
-// parallel submits interleave between calls only.
+// decrement of a number; Prisma.DbNull stored as null; findMany ordered by createdAt, with take). Each call runs to
+// completion before the next, like one SQL statement, so parallel submits interleave between calls only.
 const mockTables: Record<string, any[]> = {};
+// The advisory locks taken (their keys) and the options of each transaction. A lock taken in a transaction is held
+// until the transaction's function settles, as pg_advisory_xact_lock is until its transaction ends; another
+// transaction asking for the same key waits for it. The fake cannot model isolation levels: asserting the options
+// only guards them against being dropped.
+const mockLocks: {keys: unknown[][], options: unknown[]} = {keys: [], options: []};
 // Queued hooks: the next call of the table's method that matches first runs `before` (a write made by someone else in
 // between), then throws `error` when there is one (each entry once).
 const mockHooks: {table: string, method: string, matches?: (args: any) => boolean, before?: () => void, error?: Error}[] = [];
@@ -94,7 +113,11 @@ jest.mock('../src/config/prisma-client', () => {
                 return found[0] ?? null;
             },
             findUnique: async ({where}: any) => filter(where)[0] ?? null,
-            findMany: async ({where}: any) => filter(where),
+            findMany: async ({where, orderBy, take}: any) => {
+                const found = filter(where);
+                if (orderBy?.createdAt === "desc") found.sort((a, b) => b.createdAt - a.createdAt);
+                return take === undefined ? found : found.slice(0, take);
+            },
             count: async ({where}: any) => filter(where).length,
             aggregate: async ({where}: any) => {
                 const found = filter(where);
@@ -150,8 +173,47 @@ jest.mock('../src/config/prisma-client', () => {
             else row[key] = value;
         }
     };
-    return {prisma: new Proxy({}, {get: (_target, name: string) => table(name)})};
+    // key -> the end of the last transaction that asked for it
+    const lockQueue = new Map<string, Promise<void>>();
+    const $transaction = async (run: (tx: unknown) => Promise<unknown>, options?: unknown) => {
+        const hook = mockHooks.findIndex((h) => h.table === "$transaction");
+        if (hook >= 0) throw mockHooks.splice(hook, 1)[0].error;
+        mockLocks.options.push(options);
+        const releases: (() => void)[] = [];
+        const tx = new Proxy({}, {
+            get: (_target, name: string) => name !== "$queryRaw" ? table(name) : async (sql: TemplateStringsArray, ...values: unknown[]) => {
+                if (!sql.join("?").includes("pg_advisory_xact_lock")) throw new Error(`unexpected raw query ${sql.join("?")}`);
+                mockLocks.keys.push(values);
+                const key = values.join(":");
+                const before = lockQueue.get(key) ?? Promise.resolve();
+                let release!: () => void;
+                const held = new Promise<void>((resolve) => { release = resolve; });
+                lockQueue.set(key, before.then(() => held));
+                releases.push(release);
+                await before;
+                return [{locked: 1}];
+            },
+        });
+        try {
+            return await run(tx);
+        } finally {
+            for (const release of releases) release();
+        }
+    };
+    return {prisma: new Proxy({}, {get: (_target, name: string) => name === "$transaction" ? $transaction : table(name)})};
 });
+
+// The chain reads of a signature request: the write checks of the module (which answer the account's guardians), its
+// nonce, and whether the guardian is still one when a code is submitted.
+const mockChain = {
+    checkRecoveryModule: jest.fn(),
+    nonce: jest.fn(),
+    isGuardian: jest.fn(),
+};
+jest.mock("../src/services/recovery-modules.service", () => ({
+    ...jest.requireActual("../src/services/recovery-modules.service"),
+    checkRecoveryModule: (...args: unknown[]) => mockChain.checkRecoveryModule(...args),
+}));
 
 // The SIWE checks (self mode for register, owner mode for subscribe) and the owner check.
 const mockSiwe = {
@@ -199,15 +261,27 @@ const mockCounterfactualAccounts: {erc6492: boolean, storeInitData: StoreInitDat
 jest.spyOn(Configuration, "instance").mockReturnValue(
     {indexerAlert: INDEXER_ALERT, counterfactualAccounts: mockCounterfactualAccounts} as unknown as Configuration
 );
-Signers.instance().addSigner({id: "signer", signer: async () => GUARDIAN} as unknown as Signer);
+const RECOVERY_HASH = ethers.utils.id("recovery hash");
+const GUARDIAN_SIGNATURE = `0x${"ab".repeat(65)}`;
+const sign = jest.fn(async (_hash: string) => GUARDIAN_SIGNATURE);
+Signers.instance().addSigner({id: "signer", signer: async () => GUARDIAN, sign} as unknown as Signer);
 const addSubscription = jest.spyOn(AccountEventTracker.instance(), "addSubscription");
 
-// The recovery modules of every network (only their addresses are read here), in config order.
+// The recovery modules of every network, in config order: their addresses, and for a signature request the contract
+// reads above and the hash the guardian signs.
 const MODULE_A = "0x38275826e1933303e508433dd5f289315da2541c";
 const MODULE_B = "0x00480f5ecc008995469fa7e12c70ef3dc9fee7fd";
+const fakeModule = (address: string) => ({
+    address,
+    contract: {
+        nonce: (...args: unknown[]) => mockChain.nonce(...args),
+        isGuardian: (...args: unknown[]) => mockChain.isGuardian(...args),
+    },
+    getRecoveryHash: async () => RECOVERY_HASH,
+});
 // Enabled networks in config order, without the constructor (which starts an indexer).
 const addNetwork = (chainId: number, guardian: string | undefined, alert: string) => {
-    const modules = [{address: MODULE_A}, {address: MODULE_B}];
+    const modules = [fakeModule(MODULE_A), fakeModule(MODULE_B)];
     Network.instances.add(Object.assign(Object.create(Network.prototype) as Network, {chainId, name: `chain-${chainId}`, guardian, alert, modules}));
     Network.supportedChainIds.push(chainId);
 };
@@ -238,7 +312,13 @@ beforeEach(() => {
     mockSiwe.validateSIWEMessage.mockReset().mockResolvedValue({counterfactual: false});
     mockSiwe.validateOwnerSIWEMessage.mockReset().mockResolvedValue({deployment: undefined});
     mockSiwe.requireAccountOwner.mockReset().mockResolvedValue({owners: [OWNER.toLowerCase()], deployed: true});
+    mockChain.checkRecoveryModule.mockReset().mockResolvedValue([GUARDIAN.toLowerCase()]);
+    mockChain.nonce.mockReset().mockResolvedValue(ethers.BigNumber.from(7));
+    mockChain.isGuardian.mockReset().mockResolvedValue(true);
+    sign.mockClear();
     addSubscription.mockClear();
+    mockLocks.keys.length = 0;
+    mockLocks.options.length = 0;
 });
 
 const verifications = () => mockTables.targetVerification ?? [];
@@ -323,6 +403,14 @@ describe("refusedTry", () => {
     test("else a challenge with 5 tries", () => {
         expect(refusedTry({...live, tries: 5}, now)).toBe(TOO_MANY_TRIES);
         expect(TOO_MANY_TRIES).toEqual({status: 403, message: "Too many invalid challenges, request a new code"});
+    });
+
+    test("a challenge is closed once verified, expired or out of tries", () => {
+        expect(challengeClosed(live, now)).toBe(false);
+        expect(challengeClosed({...live, tries: 4}, now)).toBe(false);
+        expect(challengeClosed({...live, tries: 5}, now)).toBe(true);
+        expect(challengeClosed({...live, verified: true}, now)).toBe(true);
+        expect(challengeClosed({...live, expiresAt: now}, now)).toBe(true);
     });
 
     test("a target is locked from 10 tries within the window, and capped from 10 codes", () => {
@@ -2001,6 +2089,550 @@ describe("init data of undeployed accounts (in-memory tables)", () => {
         for (const secret of [FACTORY, deployment.factoryCalldata.slice(2, 40), signature(deployment).slice(2, 40), PENDING_NO_APP_METADATA_KEY]) {
             expect(text).not.toContain(secret.toLowerCase());
         }
+    });
+});
+
+// The other codes: a registration's, an alert subscription's and those of a signature request. Each challenge takes
+// VERIFICATION_MAX_TRIES wrong codes, counted before the code is checked, and a signature request is also limited per
+// account (src/utils/signature-request-limits.ts).
+
+const NEW_OWNER = "0x5555555555555555555555555555555555555555";
+const signatureRequestsOf = (account: string) => (mockTables.authSignatureRequest ?? []).filter((row) => row.account === account.toLowerCase());
+const signatureRequestRow = (id: string) => (mockTables.authSignatureRequest ?? []).find((row) => row.id === id);
+const signatureChallengeRow = (id: string) => (mockTables.signatureRequestVerification ?? []).find((row) => row.id === id);
+const askSignature = (account: string, chainId = CHAIN_A) => requestSignature(
+    account, [NEW_OWNER], 1, chainId,
+    {module: Network.instances.get(chainId.toString())!.modules[0], fallback: false} as ModuleSelection,
+);
+// Moves the account's signature requests back in time.
+const ageSignatureRequests = (account: string, ms: number) => signatureRequestsOf(account).forEach((row) => {
+    row.createdAt = new Date(row.createdAt.getTime() - ms);
+});
+// An ApiError as {status, message, details}, or undefined when the promise resolved.
+const refusalOf = async (promise: Promise<unknown>) => promise.then(
+    () => undefined,
+    (e: ApiError) => ({status: e.statusCode, message: e.message, details: e.details}),
+);
+const TOO_MANY = [403, "Too many invalid challenges, request a new code"];
+const INVALID = [403, "Invalid challenge"];
+const logLinesOf = (message: string) => mockLogLines
+    .filter((line) => line.message === message)
+    .map(({level, bindings, fields}) => ({level, ...bindings, ...fields}));
+
+describe("signature request limits (rules)", () => {
+    const now = new Date("2026-12-27T12:00:00Z");
+    const ago = (ms: number) => new Date(now.getTime() - ms);
+    const HOUR = 60 * 60 * 1000;
+
+    test("admits a first request, and one made a minute after the last", () => {
+        expect(signatureRequestRefusal([], now)).toBeUndefined();
+        expect(signatureRequestRefusal([ago(SIGNATURE_REQUEST_COOLDOWN_MS)], now)).toBeUndefined();
+        expect(signatureRequestRefusal([ago(SIGNATURE_REQUEST_COOLDOWN_MS - 1)], now)).toEqual({limit: "cooldown", retryAfterSeconds: 1});
+        expect(signatureRequestRefusal([ago(0)], now)).toEqual({limit: "cooldown", retryAfterSeconds: 60});
+    });
+
+    test("refuses a request once 5 were made within 24 hours, until the oldest of them leaves the window", () => {
+        expect(SIGNATURE_REQUEST_MAX_PER_WINDOW).toBe(5);
+        const five = [1, 2, 3, 4, 5].map((hours) => ago(hours * HOUR));
+        expect(signatureRequestRefusal(five.slice(0, 4), now)).toBeUndefined();
+        expect(signatureRequestRefusal(five, now)).toEqual({limit: "limit", retryAfterSeconds: 19 * 3600});
+        // in any order
+        expect(signatureRequestRefusal([...five].reverse(), now)).toEqual({limit: "limit", retryAfterSeconds: 19 * 3600});
+        // with more than 5, the newest 5 decide
+        expect(signatureRequestRefusal([...five, ago(6 * HOUR), ago(7 * HOUR)], now)).toEqual({limit: "limit", retryAfterSeconds: 19 * 3600});
+        // requests outside the window do not count
+        expect(signatureRequestRefusal([...five.slice(0, 4), ago(SIGNATURE_REQUEST_WINDOW_MS + 1)], now)).toBeUndefined();
+        expect(signatureRequestRefusal([...five.slice(0, 4), ago(SIGNATURE_REQUEST_WINDOW_MS)], now)).toBeUndefined();
+        expect(signatureRequestRefusal([...five.slice(0, 4), ago(SIGNATURE_REQUEST_WINDOW_MS - 1000)], now)).toEqual({limit: "limit", retryAfterSeconds: 1});
+    });
+
+    test("names the limit that lasts longer when both apply", () => {
+        const older = [2, 3, 4].map((hours) => ago(hours * HOUR));
+        // the window frees in 10 seconds, the cooldown ends in 30
+        expect(signatureRequestRefusal([ago(30_000), ...older, ago(SIGNATURE_REQUEST_WINDOW_MS - 10_000)], now))
+            .toEqual({limit: "cooldown", retryAfterSeconds: 30});
+        // the cooldown ends in 30 seconds, the window frees in an hour
+        expect(signatureRequestRefusal([ago(30_000), ...older, ago(SIGNATURE_REQUEST_WINDOW_MS - HOUR)], now))
+            .toEqual({limit: "limit", retryAfterSeconds: 3600});
+    });
+
+    test("the lock key is a 32-bit integer of the chain and the account, whatever the account's case", () => {
+        const key = signatureRequestLockKey(ACCOUNT_3, CHAIN_A);
+        expect(Number.isInteger(key)).toBe(true);
+        expect(key).toBeGreaterThanOrEqual(-(2 ** 31));
+        expect(key).toBeLessThan(2 ** 31);
+        expect(signatureRequestLockKey(ACCOUNT_3.toLowerCase(), CHAIN_A)).toBe(key);
+        expect(signatureRequestLockKey(ACCOUNT_3, CHAIN_B)).not.toBe(key);
+        expect(signatureRequestLockKey(ACCOUNT_1, CHAIN_A)).not.toBe(key);
+    });
+});
+
+describe("signature request codes (in-memory tables)", () => {
+    // An account with one registration per channel on the chain, a signature request for it, and the codes sent.
+    const setup = async (chainId = CHAIN_A, channelNames = ["email"]) => {
+        const account = newAccount();
+        const targets = channelNames.map((channel) => channel === "email" ? newTarget() : newPhone());
+        channelNames.forEach((channel, i) => registerRow(targets[i], account.toLowerCase(), chainId, channel));
+        const {requestId, requiredVerifications, auths} = await askSignature(account, chainId);
+        return {account, targets, requestId, requiredVerifications, auths, codes: targets.map(codeFor)};
+    };
+
+    test("the right code yields the guardian's signature, counts no try and is used once", async () => {
+        const {account, targets, requestId, requiredVerifications, auths, codes} = await setup();
+        expect(requiredVerifications).toBe(1);
+        expect(auths).toEqual([{challengeId: expect.any(String), channel: "email", target: expect.any(String)}]);
+        expect(auths[0].target).not.toBe(targets[0]);
+        const [{challengeId}] = auths;
+        expect(signatureChallengeRow(challengeId)).toMatchObject({verified: false, tries: 0});
+
+        expect(await submitSignatureRequestChallenge(requestId, challengeId, codes[0]))
+            .toEqual({success: true, signer: GUARDIAN.toLowerCase(), signature: GUARDIAN_SIGNATURE});
+        expect(sign).toHaveBeenCalledTimes(1);
+        expect(sign).toHaveBeenCalledWith(RECOVERY_HASH);
+        expect(signatureChallengeRow(challengeId)).toMatchObject({verified: true, verifiedAt: expect.any(Date), tries: 0});
+        expect(signatureRequestRow(requestId)).toMatchObject({
+            account: account.toLowerCase(), newOwners: [NEW_OWNER], moduleAddress: MODULE_A, guardian: GUARDIAN.toLowerCase(), signature: GUARDIAN_SIGNATURE,
+        });
+
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, codes[0]))).toEqual([400, "challengeId already verified"]);
+        expect(sign).toHaveBeenCalledTimes(1);
+    });
+
+    test("counts a wrong code and locks the challenge after 5: the right code is then refused, with no chain call", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        for (let tries = 1; tries <= VERIFICATION_MAX_TRIES; tries++) {
+            expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, wrongCode(codes[0])))).toEqual(INVALID);
+            expect(signatureChallengeRow(challengeId).tries).toBe(tries);
+        }
+        mockChain.isGuardian.mockClear();
+
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, codes[0]))).toEqual(TOO_MANY);
+        expect(signatureChallengeRow(challengeId)).toMatchObject({verified: false, verifiedAt: null, tries: 5});
+        expect(signatureRequestRow(requestId).signature).toBeUndefined();
+        expect(sign).not.toHaveBeenCalled();
+        expect(mockChain.isGuardian).not.toHaveBeenCalled();
+    });
+
+    test("checks at most 5 codes of a challenge, however many guesses are sent, one after the other or at once", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        const channel = Alerts.instance().getAlertChannel("alert-a", "email")!;
+        const checked = jest.spyOn(channel, "verifyChallenge");
+        try {
+            // every code but the right one would be the attack; 300 of them are enough to show the count
+            const guesses = Array.from({length: 300}, (_, i) => String(i).padStart(6, "0")).filter((guess) => guess !== codes[0]);
+            const atOnce = await Promise.all(guesses.slice(0, 100).map((guess) => statusOf(submitSignatureRequestChallenge(requestId, challengeId, guess))));
+            expect(atOnce.filter((result) => result?.[1] === "Invalid challenge")).toHaveLength(5);
+            expect(atOnce.filter((result) => result?.[1] === TOO_MANY[1])).toHaveLength(95);
+            for (const guess of guesses.slice(100)) {
+                expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, guess))).toEqual(TOO_MANY);
+            }
+            expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, codes[0]))).toEqual(TOO_MANY);
+            expect(checked).toHaveBeenCalledTimes(5);
+            expect(signatureChallengeRow(challengeId)).toMatchObject({verified: false, tries: 5});
+            expect(sign).not.toHaveBeenCalled();
+        } finally {
+            checked.mockRestore();
+        }
+    });
+
+    test("the right code after 4 wrong ones is accepted, and tries count the wrong codes", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        for (let i = 0; i < 4; i++) await statusOf(submitSignatureRequestChallenge(requestId, challengeId, wrongCode(codes[0])));
+        expect(await submitSignatureRequestChallenge(requestId, challengeId, codes[0])).toMatchObject({success: true, signature: GUARDIAN_SIGNATURE});
+        expect(signatureChallengeRow(challengeId)).toMatchObject({verified: true, tries: 4});
+    });
+
+    test("the right code twice at once is answered twice, and leaves no try counted", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        const answers = await Promise.all([1, 2].map(() => submitSignatureRequestChallenge(requestId, challengeId, codes[0])));
+        expect(answers).toEqual([1, 2].map(() => ({success: true, signer: GUARDIAN.toLowerCase(), signature: GUARDIAN_SIGNATURE})));
+        expect(signatureChallengeRow(challengeId)).toMatchObject({verified: true, tries: 0});
+    });
+
+    test("refuses an expired code with no chain call, and unknown ids", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        signatureChallengeRow(challengeId).expiresAt = new Date(Date.now() - 1);
+        mockChain.isGuardian.mockClear();
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, codes[0]))).toEqual([403, "challengeId has been expired"]);
+        expect(mockChain.isGuardian).not.toHaveBeenCalled();
+        expect(signatureChallengeRow(challengeId).tries).toBe(0);
+
+        expect(await statusOf(submitSignatureRequestChallenge("no-such-request", challengeId, codes[0]))).toEqual([404, "requestId not found"]);
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, "no-such-challenge", codes[0]))).toEqual([404, "challengeId not found for this requestId"]);
+        // a challenge of another request
+        const other = await setup();
+        expect(await statusOf(submitSignatureRequestChallenge(other.requestId, challengeId, codes[0]))).toEqual([404, "challengeId not found for this requestId"]);
+    });
+
+    test("a code that expires while the chain is read is refused, and not counted", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        mockChain.isGuardian.mockImplementationOnce(async () => {
+            signatureChallengeRow(challengeId).expiresAt = new Date(Date.now() - 1);
+            return true;
+        });
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, codes[0]))).toEqual([403, "challengeId has been expired"]);
+        expect(signatureChallengeRow(challengeId)).toMatchObject({verified: false, tries: 0});
+        expect(sign).not.toHaveBeenCalled();
+    });
+
+    test("a chain read that fails, or a guardian removed since, uses up no try", async () => {
+        const {requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        const error = new Error("node unavailable");
+        mockChain.isGuardian.mockRejectedValueOnce(error);
+        expect(await submitSignatureRequestChallenge(requestId, challengeId, wrongCode(codes[0])).catch((e: unknown) => e)).toBe(error);
+        mockChain.isGuardian.mockResolvedValueOnce(false);
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, challengeId, wrongCode(codes[0]))))
+            .toEqual([400, `This account has not set '${GUARDIAN.toLowerCase()}' as a guardian`]);
+        expect(signatureChallengeRow(challengeId).tries).toBe(0);
+
+        expect(await submitSignatureRequestChallenge(requestId, challengeId, codes[0])).toMatchObject({success: true, signature: GUARDIAN_SIGNATURE});
+    });
+
+    test("with two channels both codes are needed, and a locked challenge leaves the request without a signature", async () => {
+        const {requestId, requiredVerifications, auths, codes} = await setup(CHAIN_B, ["email", "sms"]);
+        expect(requiredVerifications).toBe(2);
+        expect(auths.map(({channel}) => channel)).toEqual(["email", "sms"]);
+        const [email, sms] = auths.map(({challengeId}) => challengeId);
+
+        expect(await submitSignatureRequestChallenge(requestId, email, codes[0])).toEqual({success: true});
+        expect(sign).not.toHaveBeenCalled();
+        for (let i = 0; i < VERIFICATION_MAX_TRIES; i++) {
+            expect(await statusOf(submitSignatureRequestChallenge(requestId, sms, wrongCode(codes[1])))).toEqual(INVALID);
+        }
+        expect(await statusOf(submitSignatureRequestChallenge(requestId, sms, codes[1]))).toEqual(TOO_MANY);
+        expect(sign).not.toHaveBeenCalled();
+        expect(signatureRequestRow(requestId).signature).toBeUndefined();
+
+        const second = await setup(CHAIN_B, ["email", "sms"]);
+        expect(await submitSignatureRequestChallenge(second.requestId, second.auths[1].challengeId, second.codes[1])).toEqual({success: true});
+        expect(await submitSignatureRequestChallenge(second.requestId, second.auths[0].challengeId, second.codes[0]))
+            .toEqual({success: true, signer: GUARDIAN.toLowerCase(), signature: GUARDIAN_SIGNATURE});
+    });
+
+    test("refused codes are logged with the account, never with the code or the target", async () => {
+        const {account, targets, requestId, auths, codes} = await setup();
+        const [{challengeId}] = auths;
+        mockLogLines.length = 0;
+        const wrong = wrongCode(codes[0]);
+        for (let i = 0; i < VERIFICATION_MAX_TRIES; i++) await statusOf(submitSignatureRequestChallenge(requestId, challengeId, wrong));
+        await statusOf(submitSignatureRequestChallenge(requestId, challengeId, codes[0]));
+
+        const line = {component: "auth", requestId, challengeId, account: account.toLowerCase(), chainId: CHAIN_A, channel: "email", statusCode: 403};
+        expect(logLinesOf("signature challenge refused")).toEqual(Array.from({length: 5}, () => ({level: "info", ...line})));
+        expect(logLinesOf("signature challenge out of tries")).toEqual([{level: "warn", ...line}]);
+        expect(mockLogLines).toHaveLength(6);
+        // the lines of this test only: the codes are random digits, which an id of another test could contain
+        const text = JSON.stringify(mockLogLines.map(({fields}) => ({...fields, requestId: undefined, challengeId: undefined, account: undefined, chainId: undefined})));
+        for (const secret of [targets[0], codes[0], wrong]) {
+            expect(text).not.toContain(secret);
+        }
+    });
+});
+
+describe("signature request limits (in-memory tables)", () => {
+    const registered = (chainId = CHAIN_A) => {
+        const account = newAccount();
+        const target = newTarget();
+        registerRow(target, account.toLowerCase(), chainId);
+        return {account, target};
+    };
+    const COOLDOWN = {
+        status: 429,
+        message: "A signature was just requested for this account, try again in a minute",
+        details: {reason: "signature-request-cooldown", retryAfterSeconds: expect.any(Number)},
+    };
+    const LIMIT = {
+        status: 429,
+        message: "Too many signature requests for this account, try again later",
+        details: {reason: "signature-request-limit", retryAfterSeconds: expect.any(Number)},
+    };
+
+    test("a request within a minute of the account's last one is refused: no request, no code, no chain call", async () => {
+        const {account, target} = registered();
+        const first = await askSignature(account);
+        expect(mockLocks.keys).toEqual([[0x53494752, signatureRequestLockKey(account, CHAIN_A)]]);
+        expect(mockLocks.options).toEqual([expect.objectContaining({isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted})]);
+        mockChain.checkRecoveryModule.mockClear();
+        mockChain.nonce.mockClear();
+        mockLogLines.length = 0;
+
+        const refused = await refusalOf(askSignature(account));
+        expect(refused).toEqual(COOLDOWN);
+        expect(refused!.details!.retryAfterSeconds).toBeGreaterThan(55);
+        expect(refused!.details!.retryAfterSeconds).toBeLessThanOrEqual(60);
+        expect(signatureRequestsOf(account)).toHaveLength(1);
+        expect(mockTables.signatureRequestVerification.filter((row) => row.target === target)).toHaveLength(1);
+        expect(sentTo(target)).toHaveLength(1);
+        expect(mockChain.checkRecoveryModule).not.toHaveBeenCalled();
+        expect(mockChain.nonce).not.toHaveBeenCalled();
+        expect(logLinesOf("signature request refused")).toEqual([{
+            level: "warn", component: "auth", account: account.toLowerCase(), chainId: CHAIN_A, limit: "cooldown",
+            retryAfterSeconds: refused!.details!.retryAfterSeconds, statusCode: 429,
+        }]);
+
+        // the challenge already sent is untouched
+        expect(await submitSignatureRequestChallenge(first.requestId, first.auths[0].challengeId, codeFor(target)))
+            .toMatchObject({success: true, signature: GUARDIAN_SIGNATURE});
+
+        ageSignatureRequests(account, SIGNATURE_REQUEST_COOLDOWN_MS);
+        expect((await askSignature(account)).requestId).not.toBe(first.requestId);
+        expect(sentTo(target)).toHaveLength(2);
+    });
+
+    test("an account gets 5 requests within 24 hours, then none until the oldest leaves the window", async () => {
+        const {account, target} = registered();
+        const HOUR = 60 * 60 * 1000;
+        // one an hour: the oldest ends up 5 hours old
+        for (let i = 0; i < SIGNATURE_REQUEST_MAX_PER_WINDOW; i++) {
+            await askSignature(account);
+            ageSignatureRequests(account, HOUR);
+        }
+        expect(sentTo(target)).toHaveLength(5);
+
+        const refused = await refusalOf(askSignature(account));
+        expect(refused).toEqual(LIMIT);
+        const expected = (SIGNATURE_REQUEST_WINDOW_MS - 5 * HOUR) / 1000;
+        expect(refused!.details!.retryAfterSeconds).toBeGreaterThan(expected - 5);
+        expect(refused!.details!.retryAfterSeconds).toBeLessThanOrEqual(expected);
+        expect(signatureRequestsOf(account)).toHaveLength(5);
+        expect(sentTo(target)).toHaveLength(5);
+
+        // the oldest leaves the window: one more, and then the limit again
+        ageSignatureRequests(account, SIGNATURE_REQUEST_WINDOW_MS - 5 * HOUR + 1000);
+        await askSignature(account);
+        expect(sentTo(target)).toHaveLength(6);
+        ageSignatureRequests(account, SIGNATURE_REQUEST_COOLDOWN_MS);
+        expect(await refusalOf(askSignature(account))).toEqual(LIMIT);
+        expect(sentTo(target)).toHaveLength(6);
+    });
+
+    test("requests at once for one account admit one, under the account's lock", async () => {
+        const {account, target} = registered();
+        const results = await Promise.all(Array.from({length: 10}, () => refusalOf(askSignature(account))));
+        expect(results.filter((result) => result === undefined)).toHaveLength(1);
+        expect(results.filter((result) => result !== undefined)).toEqual(Array.from({length: 9}, () => COOLDOWN));
+        expect(signatureRequestsOf(account)).toHaveLength(1);
+        expect(sentTo(target)).toHaveLength(1);
+        // each got as far as the lock: the early look saw no request yet
+        expect(mockLocks.keys).toEqual(Array.from({length: 10}, () => [0x53494752, signatureRequestLockKey(account, CHAIN_A)]));
+    });
+
+    test("requests at once never pass the daily limit", async () => {
+        const {account, target} = registered();
+        for (let i = 0; i < SIGNATURE_REQUEST_MAX_PER_WINDOW - 1; i++) {
+            await askSignature(account);
+            ageSignatureRequests(account, SIGNATURE_REQUEST_COOLDOWN_MS);
+        }
+        const results = await Promise.all(Array.from({length: 10}, () => refusalOf(askSignature(account))));
+        expect(results.filter((result) => result === undefined)).toHaveLength(1);
+        expect(results.filter((result) => result !== undefined)).toEqual(Array.from({length: 9}, () => LIMIT));
+        expect(signatureRequestsOf(account)).toHaveLength(SIGNATURE_REQUEST_MAX_PER_WINDOW);
+        expect(sentTo(target)).toHaveLength(SIGNATURE_REQUEST_MAX_PER_WINDOW);
+    });
+
+    test("the limits are per account and chain", async () => {
+        const {account, target} = registered();
+        registerRow(target, account.toLowerCase(), CHAIN_B);
+        const other = registered();
+        await askSignature(account);
+        expect(await refusalOf(askSignature(account))).toEqual(COOLDOWN);
+
+        expect((await askSignature(account, CHAIN_B)).requestId).toBeDefined();
+        expect((await askSignature(other.account)).requestId).toBeDefined();
+        // the same account in another case is the same account
+        expect(await refusalOf(askSignature(account.toLowerCase()))).toEqual(COOLDOWN);
+        expect(await refusalOf(askSignature(account.toUpperCase().replace("0X", "0x")))).toEqual(COOLDOWN);
+    });
+
+    test("a request that fails its checks counts for nothing", async () => {
+        const {account} = registered();
+        const refusedByModule = new ApiError(400, "Recovery Module is not enabled for this safe!");
+        mockChain.checkRecoveryModule.mockRejectedValueOnce(refusedByModule);
+        expect(await askSignature(account).catch((e: unknown) => e)).toBe(refusedByModule);
+        mockChain.checkRecoveryModule.mockResolvedValueOnce(["0x7777777777777777777777777777777777777777"]);
+        expect(await refusalOf(askSignature(account))).toMatchObject({status: 400, message: `This account has not set '${GUARDIAN.toLowerCase()}' as a guardian`});
+        expect(await refusalOf(askSignature(newAccount()))).toMatchObject({status: 400, message: "No registrations found for this account on this chainId"});
+        expect(signatureRequestsOf(account)).toEqual([]);
+        expect(mockLocks.keys).toEqual([]);
+
+        expect((await askSignature(account)).requestId).toBeDefined();
+    });
+
+    test("a lock not had in time is a 503 that writes nothing; another failure of the transaction is thrown as it is", async () => {
+        const {account, target} = registered();
+        const timeout = new Prisma.PrismaClientKnownRequestError("Transaction API error: Unable to start a transaction in the given time.", {code: "P2028", clientVersion: "test"});
+        mockHooks.push({table: "$transaction", method: "run", error: timeout});
+        mockLogLines.length = 0;
+        expect(await refusalOf(askSignature(account))).toEqual({
+            status: 503, message: "The signature request could not be made right now, try again", details: undefined,
+        });
+        expect(logLinesOf("signature request not admitted in time")).toEqual([
+            {level: "warn", component: "auth", account: account.toLowerCase(), chainId: CHAIN_A, err: timeout},
+        ]);
+        const error = new Error("connection lost");
+        mockHooks.push({table: "$transaction", method: "run", error});
+        expect(await askSignature(account).catch((e: unknown) => e)).toBe(error);
+        expect(mockHooks).toEqual([]);
+        expect(signatureRequestsOf(account)).toEqual([]);
+        expect(sentTo(target)).toEqual([]);
+
+        expect((await askSignature(account)).requestId).toBeDefined();
+    });
+
+    test("wrong codes on someone else's request leave the owner's challenge alone", async () => {
+        const {account, target} = registered();
+        const owner = await askSignature(account);
+        const ownerCode = codeFor(target);
+        ageSignatureRequests(account, SIGNATURE_REQUEST_COOLDOWN_MS);
+        const stranger = await askSignature(account);
+        const strangerCode = codeFor(target);
+        for (let i = 0; i < VERIFICATION_MAX_TRIES; i++) {
+            expect(await statusOf(submitSignatureRequestChallenge(stranger.requestId, stranger.auths[0].challengeId, wrongCode(strangerCode)))).toEqual(INVALID);
+        }
+        expect(await statusOf(submitSignatureRequestChallenge(stranger.requestId, stranger.auths[0].challengeId, strangerCode))).toEqual(TOO_MANY);
+        // a code is bound to its challenge: the owner's does not open the stranger's request, nor the other way round
+        expect(await statusOf(submitSignatureRequestChallenge(owner.requestId, stranger.auths[0].challengeId, ownerCode)))
+            .toEqual([404, "challengeId not found for this requestId"]);
+
+        expect(signatureChallengeRow(owner.auths[0].challengeId).tries).toBe(0);
+        expect(await submitSignatureRequestChallenge(owner.requestId, owner.auths[0].challengeId, ownerCode))
+            .toMatchObject({success: true, signature: GUARDIAN_SIGNATURE});
+    });
+});
+
+describe("registration codes (in-memory tables)", () => {
+    const requestRow = (challengeId: string) => (mockTables.authRegistrationRequest ?? []).find((row) => row.id === challengeId);
+    const pending = async () => {
+        const account = newAccount();
+        const target = newTarget();
+        const {challengeId} = await registerWith(account, CHAIN_A, target) as {challengeId: string};
+        return {account, target, challengeId, code: codeFor(target)};
+    };
+
+    test("counts a wrong code and locks the challenge after 5: the right code is then refused", async () => {
+        const {target, challengeId, code} = await pending();
+        for (let tries = 1; tries <= VERIFICATION_MAX_TRIES; tries++) {
+            expect(await statusOf(submitRegistrationChallenge(challengeId, wrongCode(code)))).toEqual(INVALID);
+            expect(requestRow(challengeId).tries).toBe(tries);
+        }
+        expect(await statusOf(submitRegistrationChallenge(challengeId, code))).toEqual(TOO_MANY);
+        expect(requestRow(challengeId)).toMatchObject({verified: false, tries: 5});
+        expect(registrationsOf(target)).toEqual([]);
+    });
+
+    test("checks at most 5 codes of a challenge when wrong codes arrive at once", async () => {
+        const {target, challengeId, code} = await pending();
+        const results = await Promise.all(Array.from({length: 20}, () => statusOf(submitRegistrationChallenge(challengeId, wrongCode(code)))));
+        expect(results.filter((result) => result?.[1] === "Invalid challenge")).toHaveLength(5);
+        expect(results.filter((result) => result?.[1] === TOO_MANY[1])).toHaveLength(15);
+        expect(requestRow(challengeId).tries).toBe(5);
+        expect(registrationsOf(target)).toEqual([]);
+    });
+
+    test("tries count wrong codes: the right code, and the same code sent again, take theirs back", async () => {
+        const {target, challengeId, code} = await pending();
+        await statusOf(submitRegistrationChallenge(challengeId, wrongCode(code)));
+        await statusOf(submitRegistrationChallenge(challengeId, wrongCode(code)));
+        const created = await submitRegistrationChallenge(challengeId, code);
+        expect(requestRow(challengeId)).toMatchObject({verified: true, tries: 2});
+        expect(await submitRegistrationChallenge(challengeId, code)).toEqual(created);
+        expect(requestRow(challengeId)).toMatchObject({verified: true, tries: 2});
+        expect(registrationsOf(target)).toHaveLength(1);
+
+        // a verified challenge still counts wrong codes, and is out of tries like any other
+        for (let i = 0; i < 3; i++) expect(await statusOf(submitRegistrationChallenge(challengeId, wrongCode(code)))).toEqual(INVALID);
+        expect(await statusOf(submitRegistrationChallenge(challengeId, code))).toEqual(TOO_MANY);
+        expect(registrationsOf(target)).toHaveLength(1);
+    });
+
+    test("a submit whose registration cannot be created leaves no try counted", async () => {
+        const {challengeId, code} = await pending();
+        mockHooks.push({table: "authRegistration", method: "create", error: new Error("connection lost")});
+        await submitRegistrationChallenge(challengeId, code).catch(() => undefined);
+        expect(requestRow(challengeId)).toMatchObject({verified: false, tries: 0});
+        await submitRegistrationChallenge(challengeId, code);
+        expect(requestRow(challengeId)).toMatchObject({verified: true, tries: 0});
+    });
+
+    test("refuses an expired challenge, and counts nothing", async () => {
+        const {target, challengeId, code} = await pending();
+        requestRow(challengeId).expiresAt = new Date(Date.now() - 1);
+        expect(await statusOf(submitRegistrationChallenge(challengeId, code))).toEqual([403, "challengeId has been expired"]);
+        expect(requestRow(challengeId).tries).toBe(0);
+        expect(registrationsOf(target)).toEqual([]);
+    });
+});
+
+describe("alert subscription codes (in-memory tables)", () => {
+    const subscriptionRow = (id: string) => (mockTables.alertSubscription ?? []).find((row) => row.id === id);
+    const pending = async () => {
+        const account = newAccount();
+        const target = newTarget();
+        const {subscriptionId} = await subscribeWith(account, target);
+        return {account, target, subscriptionId, code: codeFor(target)};
+    };
+    const ACTIVE = [400, "Alert subscription already active"];
+
+    test("the right code activates the subscription, counts no try and is used once", async () => {
+        const {account, target, subscriptionId, code} = await pending();
+        expect(subscriptionRow(subscriptionId)).toMatchObject({active: false, verified: false, tries: 0});
+        expect(await activateSubscription(subscriptionId, code)).toBe(true);
+        expect(subscriptionRow(subscriptionId)).toMatchObject({active: true, verified: true, verifiedAt: expect.any(Date), tries: 0});
+        expect(addSubscription).toHaveBeenCalledTimes(1);
+        expect(addSubscription).toHaveBeenCalledWith(account.toLowerCase(), subscriptionId, "email", target);
+
+        expect(await statusOf(activateSubscription(subscriptionId, code))).toEqual(ACTIVE);
+        expect(await statusOf(activateSubscription("no-such-subscription", code))).toEqual([404, "Alert subscription not found"]);
+        expect(addSubscription).toHaveBeenCalledTimes(1);
+    });
+
+    test("counts a wrong code and locks the subscription after 5: the right code is then refused", async () => {
+        const {subscriptionId, code} = await pending();
+        for (let tries = 1; tries <= VERIFICATION_MAX_TRIES; tries++) {
+            expect(await statusOf(activateSubscription(subscriptionId, wrongCode(code)))).toEqual(INVALID);
+            expect(subscriptionRow(subscriptionId).tries).toBe(tries);
+        }
+        expect(await statusOf(activateSubscription(subscriptionId, code))).toEqual(TOO_MANY);
+        expect(subscriptionRow(subscriptionId)).toMatchObject({active: false, verified: false, tries: 5});
+        expect(addSubscription).not.toHaveBeenCalled();
+    });
+
+    test("checks at most 5 codes of a subscription when wrong codes arrive at once", async () => {
+        const {subscriptionId, code} = await pending();
+        const results = await Promise.all(Array.from({length: 20}, () => statusOf(activateSubscription(subscriptionId, wrongCode(code)))));
+        expect(results.filter((result) => result?.[1] === "Invalid challenge")).toHaveLength(5);
+        expect(results.filter((result) => result?.[1] === TOO_MANY[1])).toHaveLength(15);
+        expect(subscriptionRow(subscriptionId).tries).toBe(5);
+        expect(addSubscription).not.toHaveBeenCalled();
+    });
+
+    test("the right code twice at once activates the subscription once", async () => {
+        const {subscriptionId, code} = await pending();
+        const results = await Promise.all([1, 2].map(() => activateSubscription(subscriptionId, code).catch((e: ApiError) => [e.statusCode, e.message])));
+        expect(results).toContainEqual(true);
+        expect(results).toContainEqual(ACTIVE);
+        expect(addSubscription).toHaveBeenCalledTimes(1);
+        expect(subscriptionRow(subscriptionId)).toMatchObject({active: true, verified: true, tries: 0});
+    });
+
+    test("the right code after 4 wrong ones is accepted, and an expired one refused", async () => {
+        const first = await pending();
+        for (let i = 0; i < 4; i++) await statusOf(activateSubscription(first.subscriptionId, wrongCode(first.code)));
+        expect(await activateSubscription(first.subscriptionId, first.code)).toBe(true);
+        expect(subscriptionRow(first.subscriptionId)).toMatchObject({active: true, tries: 4});
+
+        const second = await pending();
+        subscriptionRow(second.subscriptionId).expiresAt = new Date(Date.now() - 1);
+        expect(await statusOf(activateSubscription(second.subscriptionId, second.code)))
+            .toEqual([403, "Alert subscription request's challenge has been expired"]);
+        expect(subscriptionRow(second.subscriptionId)).toMatchObject({active: false, tries: 0});
     });
 });
 
